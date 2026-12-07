@@ -1,0 +1,83 @@
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str = Field(
+        default="postgresql://postgres:postgres@127.0.0.1:54322/postgres",
+        alias="DATABASE_URL",
+    )
+
+    polymarket_gamma_base: str = Field(
+        default="https://gamma-api.polymarket.com",
+        alias="POLYMARKET_GAMMA_BASE",
+    )
+    polymarket_clob_base: str = Field(
+        default="https://clob.polymarket.com",
+        alias="POLYMARKET_CLOB_BASE",
+    )
+    cex_klines_base: str = Field(
+        default="https://api.binance.com",
+        alias="CEX_KLINES_BASE",
+    )
+
+    opencode_api_key: str = Field(default="", alias="OPENCODE_API_KEY")
+    opencode_go_base: str = Field(
+        default="https://opencode.ai/inference/go",
+        alias="OPENCODE_GO_BASE",
+    )
+    opencode_decision_model: str = Field(default="jev-1.14", alias="OPENCODE_DECISION_MODEL")
+    opencode_chat_model: str = Field(default="kimi-k3", alias="OPENCODE_CHAT_MODEL")
+    llm_daily_budget_usd: float = Field(default=2.0, alias="LLM_DAILY_BUDGET_USD")
+    llm_max_estimates_per_run: int = Field(default=5, alias="LLM_MAX_ESTIMATES_PER_RUN")
+    llm_user_agent: str = Field(default="fathom-research/0.1", alias="LLM_USER_AGENT")
+
+    telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
+    telegram_chat_id: str = Field(default="", alias="TELEGRAM_CHAT_ID")
+    telegram_webhook_secret: str = Field(default="", alias="TELEGRAM_WEBHOOK_SECRET")
+
+    bankroll_usd: float = Field(default=500.0, alias="BANKROLL_USD")
+    kelly_fraction: float = Field(default=0.25, alias="KELLY_FRACTION")
+    max_risk_per_trade_pct: float = Field(default=0.02, alias="MAX_RISK_PER_TRADE_PCT")
+    max_total_exposure_pct: float = Field(default=0.6, alias="MAX_TOTAL_EXPOSURE_PCT")
+    max_unresolved_exposure_pct: float = Field(default=0.5, alias="MAX_UNRESOLVED_EXPOSURE_PCT")
+
+    min_liquidity: float = Field(default=2000.0, alias="MIN_LIQUIDITY")
+    min_volume_24h: float = Field(default=1000.0, alias="MIN_VOLUME_24H")
+    max_spread: float = Field(default=0.08, alias="MAX_SPREAD")
+    min_price: float = Field(default=0.15, alias="MIN_PRICE")
+    max_price: float = Field(default=0.85, alias="MAX_PRICE")
+    min_hours_to_end: float = Field(default=6.0, alias="MIN_HOURS_TO_END")
+    max_hours_to_end: float = Field(default=720.0, alias="MAX_HOURS_TO_END")
+    category_blacklist: str = Field(default="", alias="CATEGORY_BLACKLIST")
+
+    snapshot_retention_days: int = Field(default=7, alias="SNAPSHOT_RETENTION_DAYS")
+    strategy_polymarket: str = Field(default="polymarket_prob", alias="STRATEGY_POLYMARKET")
+    strategy_cex_paper: str = Field(default="cex_ma_paper", alias="STRATEGY_CEX_PAPER")
+    strategy_version: str = Field(default="v0.1.0", alias="STRATEGY_VERSION")
+
+    paper_fee_rate: float = Field(default=0.001, alias="PAPER_FEE_RATE")
+    paper_slippage_bps: float = Field(default=5.0, alias="PAPER_SLIPPAGE_BPS")
+    paper_ma_fast: int = Field(default=20, alias="PAPER_MA_FAST")
+    paper_ma_slow: int = Field(default=50, alias="PAPER_MA_SLOW")
+    paper_symbols: str = Field(default="BTCUSDT,ETHUSDT", alias="PAPER_SYMBOLS")
+    paper_notional_usd: float = Field(default=50.0, alias="PAPER_NOTIONAL_USD")
+
+    @property
+    def blacklist_categories(self) -> set[str]:
+        if not self.category_blacklist.strip():
+            return set()
+        return {c.strip().lower() for c in self.category_blacklist.split(",") if c.strip()}
+
+    @property
+    def paper_symbol_list(self) -> list[str]:
+        return [s.strip().upper() for s in self.paper_symbols.split(",") if s.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
