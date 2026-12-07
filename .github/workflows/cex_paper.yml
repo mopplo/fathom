@@ -1,0 +1,22 @@
+name: cex_paper
+
+on:
+  schedule:
+    - cron: "12 * * * *"
+  workflow_dispatch:
+
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run CEX paper tick
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CEX_KLINES_BASE: ${{ vars.CEX_KLINES_BASE }}
+        run: |
+          uv sync
+          uv run fathom-cex-paper

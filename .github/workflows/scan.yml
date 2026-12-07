@@ -1,0 +1,27 @@
+name: scan
+
+on:
+  schedule:
+    - cron: "17 */2 * * *"
+  workflow_dispatch:
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run Polymarket scan
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BANKROLL_USD: ${{ vars.BANKROLL_USD }}
+          LLM_DAILY_BUDGET_USD: ${{ vars.LLM_DAILY_BUDGET_USD }}
+          CATEGORY_BLACKLIST: ${{ vars.CATEGORY_BLACKLIST }}
+        run: |
+          uv sync
+          uv run fathom-scan

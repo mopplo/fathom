@@ -1,1 +1,97 @@
-# fathom
+# Fathom
+
+Multi-market research and paper-validation system.  
+**v0** runs on a free stack: GitHub Actions (compute) + Supabase (Postgres) + Cloudflare Worker (panel / Telegram webhook). No unattended live trading.
+
+## What v0 proves
+
+1. Rule filters produce a short Polymarket candidate list.
+2. OpenCode Go estimates probability `p` only on that shortlist (budget-capped).
+3. After settlement, **AI Brier vs market-price Brier** shows whether there is edge.
+4. Manual fills can be journaled.
+5. BTC/ETH spot paper trading (MA crossover) records fee-adjusted fills.
+
+## Architecture
+
+```text
+GitHub Actions cron  →  Python jobs (scan / cex_paper / settle)  →  Supabase
+Human  ↔  Cloudflare Worker (panel, fill form, Telegram webhook)  ↔  Supabase
+```
+
+Docs:
+
+- Design: [docs/superpowers/specs/2026-12-07-fathom-v0-design.md](docs/superpowers/specs/2026-12-07-fathom-v0-design.md)
+- Implementation plan: [docs/superpowers/plans/2026-12-07-fathom-v0-implementation.md](docs/superpowers/plans/2026-12-07-fathom-v0-implementation.md)
+
+## Local development
+
+### Python
+
+```bash
+cp .env.example .env
+uv sync --extra dev
+uv run ruff check src tests
+uv run pytest -q
+```
+
+Job CLIs (need `DATABASE_URL`):
+
+```bash
+uv run fathom-scan
+uv run fathom-cex-paper
+uv run fathom-settle
+```
+
+### Database (Supabase)
+
+```bash
+# Install Supabase CLI, then:
+supabase start
+supabase db reset   # applies supabase/migrations
+```
+
+Point `DATABASE_URL` at the local Postgres URL printed by `supabase status` (often `postgresql://postgres:postgres@127.0.0.1:54322/postgres`).
+
+### Worker panel
+
+```bash
+cd web
+npm install
+npx wrangler dev
+```
+
+Set secrets for production:
+
+```bash
+cd web
+npx wrangler secret put SUPABASE_URL
+npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+npx wrangler secret put TELEGRAM_BOT_TOKEN
+npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+npx wrangler secret put FILL_FORM_TOKEN
+npx wrangler deploy
+```
+
+Bind custom domain `fathom.mopplo.com` in the Cloudflare dashboard (Workers → Triggers → Custom Domains).
+
+Put **Cloudflare Access** in front of the panel routes. Exclude `/telegram/webhook` from Access and verify `X-Telegram-Bot-Api-Secret-Token` instead (already implemented).
+
+## Production setup checklist
+
+1. Create a Supabase project; run migrations (`supabase db push` or SQL editor with `supabase/migrations/20261207000000_init.sql`).
+2. Create Telegram bot; set webhook to `https://fathom.mopplo.com/telegram/webhook` with `secret_token`.
+3. Add GitHub secrets: `DATABASE_URL`, `OPENCODE_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+4. Optional repo variables: `BANKROLL_USD`, `LLM_DAILY_BUDGET_USD`, `CATEGORY_BLACKLIST`, `CEX_KLINES_BASE`.
+5. Enable Actions workflows: `scan.yml`, `cex_paper.yml`, `settle.yml`.
+6. Deploy Worker; configure Access + custom domain.
+
+## Security (v0)
+
+- No exchange or wallet private keys.
+- Supabase service role key only in Worker secrets / CI secrets.
+- Fill form requires `FILL_FORM_TOKEN`.
+- LLM spend hard-capped per day via `llm_usage` + settings.
+
+## License
+
+Private / all rights reserved unless otherwise noted.

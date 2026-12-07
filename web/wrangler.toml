@@ -1,0 +1,13 @@
+name = "fathom"
+main = "src/index.tsx"
+compatibility_date = "2025-12-01"
+
+[vars]
+APP_NAME = "Fathom"
+
+# Secrets (set via `wrangler secret put`):
+# SUPABASE_URL
+# SUPABASE_SERVICE_ROLE_KEY
+# TELEGRAM_BOT_TOKEN
+# TELEGRAM_WEBHOOK_SECRET
+# FILL_FORM_TOKEN
