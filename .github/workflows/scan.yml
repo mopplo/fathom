@@ -19,8 +19,8 @@ jobs:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          BANKROLL_USD: ${{ vars.BANKROLL_USD }}
-          LLM_DAILY_BUDGET_USD: ${{ vars.LLM_DAILY_BUDGET_USD }}
+          BANKROLL_USD: ${{ vars.BANKROLL_USD || '500' }}
+          LLM_DAILY_BUDGET_USD: ${{ vars.LLM_DAILY_BUDGET_USD || '2' }}
           CATEGORY_BLACKLIST: ${{ vars.CATEGORY_BLACKLIST }}
         run: |
           uv sync

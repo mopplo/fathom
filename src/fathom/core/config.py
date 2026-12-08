@@ -5,7 +5,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # GitHub Actions expands unset vars to "" which would override defaults;
+    # ignore empty env values so Field(default=...) still applies.
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        env_ignore_empty=True,
+    )
 
     database_url: str = Field(
         default="postgresql://postgres:postgres@127.0.0.1:54322/postgres",
