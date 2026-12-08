@@ -54,10 +54,14 @@ Point `DATABASE_URL` at the local Postgres URL printed by `supabase status` (oft
 
 ### Worker panel
 
+Panel UI is a dark research desk (IBM Plex + cold cyan). Deploy from `web/` (monorepo root is not the Worker root):
+
 ```bash
 cd web
 npm install
 npx wrangler dev
+# production:
+npx wrangler deploy
 ```
 
 Set secrets for production:

@@ -29,6 +29,8 @@ supabase/.temp/
 .idea/
 .vscode/
 *.swp
+.cursor/skills/impeccable-tmp/
+.cursor/skills/impeccable/scripts/
 
 # Local data
 data/
