@@ -16,7 +16,7 @@ jobs:
       - name: Run CEX paper tick
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          CEX_KLINES_BASE: ${{ vars.CEX_KLINES_BASE }}
+          CEX_KLINES_BASE: ${{ vars.CEX_KLINES_BASE || 'https://api.binance.com' }}
         run: |
           uv sync
           uv run fathom-cex-paper
