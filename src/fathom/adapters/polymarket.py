@@ -29,6 +29,10 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
+def _is_condition_id(market_id: str) -> bool:
+    return market_id.startswith("0x") and len(market_id) >= 10
+
+
 class PolymarketAdapter:
     venue = "polymarket"
 
@@ -43,6 +47,7 @@ class PolymarketAdapter:
         self._client = client
         self._owns_client = client is None
         self._markets_payload = markets_payload
+        self._cache: dict[str, dict[str, Any]] = {}
 
     def _http(self) -> httpx.Client:
         if self._client is None:
@@ -53,6 +58,16 @@ class PolymarketAdapter:
         if self._owns_client and self._client is not None:
             self._client.close()
             self._client = None
+
+    def _remember(self, row: dict[str, Any]) -> None:
+        keys = {
+            str(row.get("conditionId") or ""),
+            str(row.get("id") or ""),
+            str(row.get("slug") or ""),
+        }
+        for key in keys:
+            if key:
+                self._cache[key] = row
 
     def list_markets(self, *, limit: int = 100) -> list[Market]:
         if self._markets_payload is not None:
@@ -66,16 +81,28 @@ class PolymarketAdapter:
             rows = resp.json()
             if not isinstance(rows, list):
                 rows = rows.get("data", [])
-        return [self._to_market(row) for row in rows]
+        markets: list[Market] = []
+        for row in rows:
+            self._remember(row)
+            markets.append(self._to_market(row))
+        return markets
 
-    def snapshot(self, market_id: str) -> MarketSnapshot:
-        market = self._fetch_market(market_id)
+    def snapshot(self, market_id: str, *, raw: dict[str, Any] | None = None) -> MarketSnapshot:
+        market = raw or self._fetch_market(market_id)
+        self._remember(market)
         yes_price = self._yes_price(market)
         no_price = 1.0 - yes_price if yes_price is not None else None
         liquidity = _as_float(market.get("liquidityNum") or market.get("liquidity"))
         volume = _as_float(market.get("volume24hr") or market.get("volumeNum"))
-        book = self.orderbook(market_id)
-        spread = book.spread if book else None
+        # Prefer list payload bid/ask when present to avoid extra CLOB calls during scan.
+        best_bid = _as_float(market.get("bestBid"))
+        best_ask = _as_float(market.get("bestAsk"))
+        spread = None
+        if best_bid is not None and best_ask is not None:
+            spread = max(0.0, best_ask - best_bid)
+        else:
+            book = self.orderbook(market_id)
+            spread = book.spread if book else None
         return MarketSnapshot(
             venue=self.venue,
             market_id=str(market.get("conditionId") or market.get("id") or market_id),
@@ -93,27 +120,27 @@ class PolymarketAdapter:
         token_id = self._token_id(market_id)
         if not token_id:
             return None
-        if self._markets_payload is not None:
-            # Fixture mode: derive from market raw if present
+        if self._markets_payload is not None or market_id in self._cache:
             market = self._fetch_market(market_id)
             best_bid = _as_float(market.get("bestBid"))
             best_ask = _as_float(market.get("bestAsk"))
             spread = None
             if best_bid is not None and best_ask is not None:
                 spread = max(0.0, best_ask - best_bid)
-            return OrderBook(
-                venue=self.venue,
-                market_id=market_id,
-                best_bid=best_bid,
-                best_ask=best_ask,
-                spread=spread,
-                raw={"token_id": token_id},
-            )
+            if best_bid is not None or best_ask is not None:
+                return OrderBook(
+                    venue=self.venue,
+                    market_id=market_id,
+                    best_bid=best_bid,
+                    best_ask=best_ask,
+                    spread=spread,
+                    raw={"token_id": token_id, "source": "gamma"},
+                )
         resp = self._http().get(
             f"{self.settings.polymarket_clob_base}/book",
             params={"token_id": token_id},
         )
-        if resp.status_code == 404:
+        if resp.status_code in {404, 422}:
             return None
         resp.raise_for_status()
         data = resp.json()
@@ -136,7 +163,6 @@ class PolymarketAdapter:
     def resolution(self, market_id: str) -> Resolution | None:
         market = self._fetch_market(market_id)
         if not market.get("closed") and not market.get("umaResolutionStatus"):
-            # still open
             if not market.get("resolved"):
                 return None
         outcome_raw = str(market.get("outcome") or market.get("winner") or "").lower()
@@ -145,7 +171,6 @@ class PolymarketAdapter:
         elif outcome_raw in {"no", "n", "0", "false"}:
             outcome = "no"
         else:
-            # Some gamma payloads use outcomes arrays
             prices = market.get("outcomePrices")
             if isinstance(prices, str):
                 try:
@@ -174,27 +199,53 @@ class PolymarketAdapter:
         )
 
     def _fetch_market(self, market_id: str) -> dict[str, Any]:
+        if market_id in self._cache:
+            return self._cache[market_id]
         if self._markets_payload is not None:
             for row in self._markets_payload:
-                mid = str(row.get("conditionId") or row.get("id") or "")
-                if mid == market_id:
+                keys = {
+                    str(row.get("conditionId") or ""),
+                    str(row.get("id") or ""),
+                    str(row.get("slug") or ""),
+                }
+                if market_id in keys:
+                    self._remember(row)
                     return row
             raise KeyError(f"market not in fixtures: {market_id}")
+
+        # Gamma path /markets/{id} expects Gamma market id/slug, NOT conditionId (0x...).
+        if _is_condition_id(market_id):
+            row = self._fetch_by_condition_id(market_id)
+            self._remember(row)
+            return row
+
         resp = self._http().get(f"{self.settings.polymarket_gamma_base}/markets/{market_id}")
-        if resp.status_code == 404:
-            # try query by condition id
-            resp = self._http().get(
-                f"{self.settings.polymarket_gamma_base}/markets",
-                params={"condition_ids": market_id},
-            )
-            resp.raise_for_status()
-            data = resp.json()
-            rows = data if isinstance(data, list) else data.get("data", [])
-            if not rows:
-                raise KeyError(market_id)
-            return rows[0]
+        if resp.status_code in {404, 422}:
+            row = self._fetch_by_condition_id(market_id)
+            self._remember(row)
+            return row
         resp.raise_for_status()
-        return resp.json()
+        data = resp.json()
+        if isinstance(data, list):
+            if not data:
+                raise KeyError(market_id)
+            row = data[0]
+        else:
+            row = data
+        self._remember(row)
+        return row
+
+    def _fetch_by_condition_id(self, condition_id: str) -> dict[str, Any]:
+        resp = self._http().get(
+            f"{self.settings.polymarket_gamma_base}/markets",
+            params={"condition_ids": condition_id},
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        rows = data if isinstance(data, list) else data.get("data", [])
+        if not rows:
+            raise KeyError(condition_id)
+        return rows[0]
 
     def _to_market(self, row: dict[str, Any]) -> Market:
         market_id = str(row.get("conditionId") or row.get("id"))

@@ -34,95 +34,104 @@ def run() -> int:
                 markets = adapter.list_markets(limit=80)
                 estimates_done = 0
 
+                detail["market_errors"] = 0
                 for market in markets:
-                    repos.upsert_market(conn, market)
-                    snap = adapter.snapshot(market.market_id)
-                    snap_id = repos.insert_snapshot(conn, snap)
-                    book = adapter.orderbook(market.market_id)
-                    candidate = filter_polymarket_candidate(market, snap, book, cfg)
-                    if candidate is None:
-                        continue
-                    cand_id = repos.insert_candidate(conn, candidate, snap_id)
-                    detail["candidates"] += 1
+                    try:
+                        repos.upsert_market(conn, market)
+                        # Use list payload; Gamma /markets/{conditionId} returns 422.
+                        snap = adapter.snapshot(market.market_id, raw=market.raw or None)
+                        snap_id = repos.insert_snapshot(conn, snap)
+                        book = adapter.orderbook(market.market_id)
+                        candidate = filter_polymarket_candidate(market, snap, book, cfg)
+                        if candidate is None:
+                            continue
+                        cand_id = repos.insert_candidate(conn, candidate, snap_id)
+                        detail["candidates"] += 1
 
-                    if estimates_done >= settings.llm_max_estimates_per_run:
-                        continue
-                    if not budget.allow(0.05):
-                        detail["skipped_budget"] += 1
-                        continue
+                        if estimates_done >= settings.llm_max_estimates_per_run:
+                            continue
+                        if not budget.allow(0.05):
+                            detail["skipped_budget"] += 1
+                            continue
 
-                    worth, triage_cost = research.triage_worth_estimating(candidate)
-                    budget.record(triage_cost)
-                    if not worth:
-                        continue
+                        worth, triage_cost = research.triage_worth_estimating(candidate)
+                        budget.record(triage_cost)
+                        if not worth:
+                            continue
 
-                    if not budget.allow(0.05):
-                        detail["skipped_budget"] += 1
-                        continue
+                        if not budget.allow(0.05):
+                            detail["skipped_budget"] += 1
+                            continue
 
-                    result = research.estimate(candidate)
-                    budget.record(result.cost_usd)
-                    if result.estimate is None:
-                        logger.warning(
-                            "estimate failed for %s: %s", candidate.market_id, result.error
+                        result = research.estimate(candidate)
+                        budget.record(result.cost_usd)
+                        if result.estimate is None:
+                            logger.warning(
+                                "estimate failed for %s: %s",
+                                candidate.market_id,
+                                result.error,
+                            )
+                            continue
+
+                        forecast_id = repos.insert_forecast(
+                            conn,
+                            candidate_id=cand_id,
+                            venue=candidate.venue,
+                            market_id=candidate.market_id,
+                            estimate=result.estimate,
+                            market_price=candidate.yes_price,
+                            model=result.model,
+                            prompt_version=result.prompt_version,
+                            tokens_in=result.tokens_in,
+                            tokens_out=result.tokens_out,
+                            cost_usd=result.cost_usd,
+                            snapshot_id=snap_id,
+                            strategy=settings.strategy_polymarket,
+                            strategy_version=settings.strategy_version,
                         )
-                        continue
+                        detail["forecasts"] += 1
+                        estimates_done += 1
 
-                    forecast_id = repos.insert_forecast(
-                        conn,
-                        candidate_id=cand_id,
-                        venue=candidate.venue,
-                        market_id=candidate.market_id,
-                        estimate=result.estimate,
-                        market_price=candidate.yes_price,
-                        model=result.model,
-                        prompt_version=result.prompt_version,
-                        tokens_in=result.tokens_in,
-                        tokens_out=result.tokens_out,
-                        cost_usd=result.cost_usd,
-                        snapshot_id=snap_id,
-                        strategy=settings.strategy_polymarket,
-                        strategy_version=settings.strategy_version,
-                    )
-                    detail["forecasts"] += 1
-                    estimates_done += 1
-
-                    open_exp = repos.get_open_exposure_usd(conn)
-                    risk = evaluate_risk(
-                        p=result.estimate.p,
-                        market_price=candidate.yes_price,
-                        bankroll_usd=settings.bankroll_usd,
-                        open_exposure_usd=open_exp,
-                        kelly_fraction=settings.kelly_fraction,
-                        max_risk_per_trade_pct=settings.max_risk_per_trade_pct,
-                        max_total_exposure_pct=settings.max_total_exposure_pct,
-                        max_unresolved_exposure_pct=settings.max_unresolved_exposure_pct,
-                    )
-                    decision_id = repos.insert_decision(
-                        conn,
-                        forecast_id=forecast_id,
-                        venue=candidate.venue,
-                        market_id=candidate.market_id,
-                        action="proposed" if risk.allow else "blocked",
-                        suggested_size_usd=risk.size_usd,
-                        risk_allow=risk.allow,
-                        risk_reason=risk.reason,
-                        source="scan",
-                        strategy=settings.strategy_polymarket,
-                        strategy_version=settings.strategy_version,
-                    )
-                    if risk.allow:
-                        sent = notifier.send_candidate(
-                            decision_id=decision_id,
-                            question=candidate.question,
+                        open_exp = repos.get_open_exposure_usd(conn)
+                        risk = evaluate_risk(
                             p=result.estimate.p,
-                            m=candidate.yes_price,
-                            size_usd=risk.size_usd,
-                            risk_reason=risk.reason,
-                            rationale=result.estimate.rationale,
+                            market_price=candidate.yes_price,
+                            bankroll_usd=settings.bankroll_usd,
+                            open_exposure_usd=open_exp,
+                            kelly_fraction=settings.kelly_fraction,
+                            max_risk_per_trade_pct=settings.max_risk_per_trade_pct,
+                            max_total_exposure_pct=settings.max_total_exposure_pct,
+                            max_unresolved_exposure_pct=settings.max_unresolved_exposure_pct,
                         )
-                        if sent:
-                            detail["notified"] += 1
+                        decision_id = repos.insert_decision(
+                            conn,
+                            forecast_id=forecast_id,
+                            venue=candidate.venue,
+                            market_id=candidate.market_id,
+                            action="proposed" if risk.allow else "blocked",
+                            suggested_size_usd=risk.size_usd,
+                            risk_allow=risk.allow,
+                            risk_reason=risk.reason,
+                            source="scan",
+                            strategy=settings.strategy_polymarket,
+                            strategy_version=settings.strategy_version,
+                        )
+                        if risk.allow:
+                            sent = notifier.send_candidate(
+                                decision_id=decision_id,
+                                question=candidate.question,
+                                p=result.estimate.p,
+                                m=candidate.yes_price,
+                                size_usd=risk.size_usd,
+                                risk_reason=risk.reason,
+                                rationale=result.estimate.rationale,
+                            )
+                            if sent:
+                                detail["notified"] += 1
+                    except Exception:
+                        detail["market_errors"] += 1
+                        logger.exception("skip market %s", market.market_id)
+                        continue
 
                 pruned = repos.prune_snapshots(conn, settings.snapshot_retention_days)
                 detail["pruned_snapshots"] = pruned
