@@ -81,6 +81,11 @@ Put **Cloudflare Access** in front of the panel routes. Exclude `/telegram/webho
 1. Create a Supabase project; run migrations (`supabase db push` or SQL editor with `supabase/migrations/20261207000000_init.sql`).
 2. Create Telegram bot; set webhook to `https://fathom.mopplo.com/telegram/webhook` with `secret_token`.
 3. Add GitHub secrets: `DATABASE_URL`, `OPENCODE_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+   - For **GitHub Actions**, set `DATABASE_URL` to the Supabase **Session pooler** URI
+     (Dashboard → Connect → Connection pooling → Session mode), **not** the direct
+     `db.<ref>.supabase.co:5432` URL. Direct connections often resolve to IPv6 and
+     fail on Actions with `Network is unreachable`.
+   - Pooler user is usually `postgres.<project-ref>` and port **6543**.
 4. Optional repo variables: `BANKROLL_USD`, `LLM_DAILY_BUDGET_USD`, `CATEGORY_BLACKLIST`, `CEX_KLINES_BASE`.
 5. Enable Actions workflows: `scan.yml`, `cex_paper.yml`, `settle.yml`.
 6. Deploy Worker; configure Access + custom domain.
