@@ -6,32 +6,97 @@ import { parseCallbackData, verifyTelegramSecret } from "./telegram";
 
 const app = new Hono<{ Bindings: Env }>();
 
+/** Diagnostic: confirms Worker can read the same DB Actions writes to. */
+app.get("/api/db-check", async (c) => {
+  const url = (c.env.SUPABASE_URL || "").trim();
+  const key = (c.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const keyKind = key.startsWith("sb_secret_")
+    ? "secret"
+    : key.startsWith("sb_publishable_")
+      ? "publishable"
+      : key.startsWith("eyJ")
+        ? "legacy_jwt"
+        : key
+          ? "unknown"
+          : "missing";
+  if (!url || !key) {
+    return c.json(
+      {
+        ok: false,
+        has_url: Boolean(url),
+        key_kind: keyKind,
+        error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY on Worker",
+      },
+      500,
+    );
+  }
+  const db = supabase(c.env);
+  const [jobs, cands] = await Promise.all([
+    db.from("job_runs").select("id,job_name,status,started_at", { count: "exact" }).order("started_at", { ascending: false }).limit(3),
+    db.from("candidates").select("id", { count: "exact", head: true }),
+  ]);
+  const err = jobs.error?.message || cands.error?.message || null;
+  return c.json({
+    ok: !err,
+    has_url: true,
+    project_host: (() => {
+      try {
+        return new URL(url).host;
+      } catch {
+        return "invalid_url";
+      }
+    })(),
+    key_kind: keyKind,
+    job_runs_count: jobs.count,
+    candidates_count: cands.count,
+    latest_jobs: jobs.data,
+    error: err,
+  });
+});
+
 app.get("/", async (c) => {
   const db = supabase(c.env);
-  const [{ count: candidates }, { count: forecasts }, { count: outcomes }, jobs] = await Promise.all([
+  const [candRes, forecastRes, outcomeRes, jobs] = await Promise.all([
     db.from("candidates").select("*", { count: "exact", head: true }),
     db.from("forecasts").select("*", { count: "exact", head: true }),
     db.from("outcomes").select("*", { count: "exact", head: true }),
-    db.from("job_runs").select("job_name,status,started_at,error").order("started_at", { ascending: false }).limit(8),
+    db
+      .from("job_runs")
+      .select("job_name,status,started_at,error,detail")
+      .order("started_at", { ascending: false })
+      .limit(8),
   ]);
+  const dbErrors = [candRes.error, forecastRes.error, outcomeRes.error, jobs.error]
+    .filter(Boolean)
+    .map((e) => e!.message);
   return c.html(
     <Layout title="Fathom">
       <div class="card">
         <h1>Overview</h1>
         <p class="muted">Free-stack validation: scan → research → journal → settle.</p>
         <p>
-          Candidates: <strong>{candidates ?? 0}</strong> · Forecasts: <strong>{forecasts ?? 0}</strong> ·
-          Outcomes: <strong>{outcomes ?? 0}</strong>
+          Candidates: <strong>{candRes.count ?? 0}</strong> · Forecasts:{" "}
+          <strong>{forecastRes.count ?? 0}</strong> · Outcomes: <strong>{outcomeRes.count ?? 0}</strong>
         </p>
+        {dbErrors.length > 0 ? (
+          <p class="bad">
+            Supabase read error: {dbErrors.join(" · ")}. Check Worker secrets SUPABASE_URL /
+            SUPABASE_SERVICE_ROLE_KEY.
+          </p>
+        ) : null}
       </div>
       <div class="card">
         <h2>Recent jobs</h2>
+        {(jobs.data ?? []).length === 0 && dbErrors.length === 0 ? (
+          <p class="muted">No job_runs rows. If Actions scan succeeded, Worker may be on a different Supabase project.</p>
+        ) : null}
         <table>
           <thead>
             <tr>
               <th>Job</th>
               <th>Status</th>
               <th>Started</th>
+              <th>Detail</th>
               <th>Error</th>
             </tr>
           </thead>
@@ -41,6 +106,7 @@ app.get("/", async (c) => {
                 <td>{j.job_name}</td>
                 <td class={j.status === "ok" ? "ok" : j.status === "error" ? "bad" : ""}>{j.status}</td>
                 <td>{j.started_at}</td>
+                <td class="muted">{j.detail ? JSON.stringify(j.detail) : ""}</td>
                 <td class="muted">{j.error ?? ""}</td>
               </tr>
             ))}
@@ -53,24 +119,60 @@ app.get("/", async (c) => {
 
 app.get("/candidates", async (c) => {
   const db = supabase(c.env);
-  const { data } = await db
-    .from("forecasts")
-    .select("id,question:candidates(question),p,m,confidence,created_at,market_id")
-    .order("created_at", { ascending: false })
-    .limit(50);
-  // Fallback simpler query if join alias fails
-  const forecasts =
-    data ??
-    (
-      await db
-        .from("forecasts")
-        .select("id,p,m,confidence,created_at,market_id,rationale")
-        .order("created_at", { ascending: false })
-        .limit(50)
-    ).data;
+  const [{ data: candidates, error: candErr }, forecastRes] = await Promise.all([
+    db
+      .from("candidates")
+      .select("id,question,yes_price,liquidity,volume_24h,spread,category,passed_rules,created_at,market_id")
+      .order("created_at", { ascending: false })
+      .limit(50),
+    db
+      .from("forecasts")
+      .select("id,question:candidates(question),p,m,confidence,created_at,market_id")
+      .order("created_at", { ascending: false })
+      .limit(50),
+  ]);
+  let forecasts: Array<Record<string, unknown>> | null = forecastRes.data as Array<
+    Record<string, unknown>
+  > | null;
+  if (!forecasts && forecastRes.error) {
+    const fallback = await db
+      .from("forecasts")
+      .select("id,p,m,confidence,created_at,market_id,rationale")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    forecasts = fallback.data as Array<Record<string, unknown>> | null;
+  }
 
   return c.html(
     <Layout title="Candidates — Fathom">
+      <div class="card">
+        <h1>Rule candidates</h1>
+        {candErr ? <p class="bad">Supabase error: {candErr.message}</p> : null}
+        <table>
+          <thead>
+            <tr>
+              <th>When</th>
+              <th>Question</th>
+              <th>yes</th>
+              <th>liq</th>
+              <th>vol</th>
+              <th>spread</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(candidates ?? []).map((row) => (
+              <tr>
+                <td>{String(row.created_at)}</td>
+                <td>{String(row.question ?? row.market_id)}</td>
+                <td>{Number(row.yes_price).toFixed(3)}</td>
+                <td>{Number(row.liquidity).toFixed(0)}</td>
+                <td>{Number(row.volume_24h).toFixed(0)}</td>
+                <td>{row.spread == null ? "—" : Number(row.spread).toFixed(3)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <div class="card">
         <h1>Forecasts</h1>
         <table>

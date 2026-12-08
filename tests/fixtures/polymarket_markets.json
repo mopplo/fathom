@@ -40,5 +40,19 @@
     "resolved": true,
     "outcome": "yes",
     "closedTime": "2020-01-02T00:00:00Z"
+  },
+  {
+    "id": "m4",
+    "conditionId": "cond-mid-2",
+    "question": "Will ETH flip BTC narrative by June?",
+    "category": "crypto",
+    "endDate": "2099-06-01T00:00:00Z",
+    "liquidityNum": 8000,
+    "volume24hr": 4000,
+    "outcomePrices": "[\"0.55\", \"0.45\"]",
+    "bestBid": 0.54,
+    "bestAsk": 0.56,
+    "clobTokenIds": "[\"token-yes-4\"]",
+    "closed": false
   }
 ]

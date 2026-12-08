@@ -5,7 +5,7 @@ Multi-market research and paper-validation system.
 
 ## What v0 proves
 
-1. Rule filters produce a short Polymarket candidate list.
+1. Rule filters produce a short Polymarket candidate list (mid-price band 0.15–0.85; lottery tickets excluded).
 2. OpenCode Go estimates probability `p` only on that shortlist (budget-capped).
 3. After settlement, **AI Brier vs market-price Brier** shows whether there is edge.
 4. Manual fills can be journaled.
@@ -86,9 +86,14 @@ Put **Cloudflare Access** in front of the panel routes. Exclude `/telegram/webho
      `db.<ref>.supabase.co:5432` URL. Direct connections often resolve to IPv6 and
      fail on Actions with `Network is unreachable`.
    - Pooler user is usually `postgres.<project-ref>` and port **6543**.
-4. Optional repo variables: `BANKROLL_USD`, `LLM_DAILY_BUDGET_USD`, `CATEGORY_BLACKLIST`, `CEX_KLINES_BASE`.
+4. Optional repo variables: `BANKROLL_USD`, `LLM_DAILY_BUDGET_USD`, `CATEGORY_BLACKLIST`, `CEX_KLINES_BASE`,
+   `SCAN_TARGET_MARKETS` (default 40), `SCAN_MAX_PAGES` (default 5), `MAX_HOURS_TO_END` (default 2160 / 90 days).
+   Scan pages Gamma by volume/liquidity and only keeps markets already in the price band before filtering.
 5. Enable Actions workflows: `scan.yml`, `cex_paper.yml`, `settle.yml`.
 6. Deploy Worker; configure Access + custom domain.
+
+If `candidates` stays 0, check `job_runs.detail` reject counters (`reject_price_band`, `reject_hours`, …)
+and raise `SCAN_MAX_PAGES` or loosen `MAX_HOURS_TO_END` — do **not** drop `MIN_PRICE` to harvest lottery tickets.
 
 ## Security (v0)
 

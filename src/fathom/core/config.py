@@ -59,8 +59,12 @@ class Settings(BaseSettings):
     min_price: float = Field(default=0.15, alias="MIN_PRICE")
     max_price: float = Field(default=0.85, alias="MAX_PRICE")
     min_hours_to_end: float = Field(default=6.0, alias="MIN_HOURS_TO_END")
-    max_hours_to_end: float = Field(default=720.0, alias="MAX_HOURS_TO_END")
+    max_hours_to_end: float = Field(default=2160.0, alias="MAX_HOURS_TO_END")
     category_blacklist: str = Field(default="", alias="CATEGORY_BLACKLIST")
+
+    scan_target_markets: int = Field(default=40, alias="SCAN_TARGET_MARKETS")
+    scan_max_pages: int = Field(default=5, alias="SCAN_MAX_PAGES")
+    scan_page_size: int = Field(default=100, alias="SCAN_PAGE_SIZE")
 
     snapshot_retention_days: int = Field(default=7, alias="SNAPSHOT_RETENTION_DAYS")
     strategy_polymarket: str = Field(default="polymarket_prob", alias="STRATEGY_POLYMARKET")

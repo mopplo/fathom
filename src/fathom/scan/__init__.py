@@ -1,3 +1,7 @@
-from fathom.scan.filters import FilterConfig, filter_polymarket_candidate
+from fathom.scan.filters import (
+    FilterConfig,
+    classify_polymarket_candidate,
+    filter_polymarket_candidate,
+)
 
-__all__ = ["FilterConfig", "filter_polymarket_candidate"]
+__all__ = ["FilterConfig", "classify_polymarket_candidate", "filter_polymarket_candidate"]

@@ -36,41 +36,44 @@ class FilterConfig:
         )
 
 
-def filter_polymarket_candidate(
+def classify_polymarket_candidate(
     market: Market,
     snapshot: MarketSnapshot,
     book: OrderBook | None,
     cfg: FilterConfig,
     *,
     now: datetime | None = None,
-) -> Candidate | None:
-    """Return a Candidate if all rules pass; otherwise None."""
+) -> tuple[Candidate | None, str]:
+    """Return (candidate, reason). reason is 'ok' or a reject_* / skip tag."""
     passed: list[str] = []
     yes = snapshot.yes_price
     if yes is None:
-        return None
+        return None, "reject_price_missing"
     if not (cfg.min_price <= yes <= cfg.max_price):
-        return None
+        return None, "reject_price_band"
     passed.append("price_band")
 
     liquidity = snapshot.liquidity or 0.0
     if liquidity < cfg.min_liquidity:
-        return None
+        return None, "reject_liquidity"
     passed.append("liquidity")
 
     volume = snapshot.volume_24h or 0.0
     if volume < cfg.min_volume_24h:
-        return None
+        return None, "reject_volume"
     passed.append("volume_24h")
 
     spread = snapshot.spread if snapshot.spread is not None else (book.spread if book else None)
-    if spread is None or spread > cfg.max_spread:
-        return None
-    passed.append("spread")
+    if spread is None:
+        passed.append("spread_skipped")
+    elif spread > cfg.max_spread:
+        return None, "reject_spread"
+    else:
+        passed.append("spread")
 
     category = (market.category or "").lower()
     if category and category in cfg.blacklist_categories:
-        return None
+        return None, "reject_category"
     passed.append("category")
 
     hours_to_end: float | None = None
@@ -79,13 +82,12 @@ def filter_polymarket_candidate(
         end = market.end_time if market.end_time.tzinfo else market.end_time.replace(tzinfo=UTC)
         hours_to_end = (end - current).total_seconds() / 3600.0
         if hours_to_end < cfg.min_hours_to_end or hours_to_end > cfg.max_hours_to_end:
-            return None
+            return None, "reject_hours"
         passed.append("hours_to_end")
     else:
-        # Missing end time: skip time window rule but still allow if other rules pass
         passed.append("hours_to_end_skipped")
 
-    return Candidate(
+    candidate = Candidate(
         venue=market.venue,
         market_id=market.market_id,
         question=market.question,
@@ -99,3 +101,17 @@ def filter_polymarket_candidate(
         strategy=cfg.strategy,
         strategy_version=cfg.strategy_version,
     )
+    return candidate, "ok"
+
+
+def filter_polymarket_candidate(
+    market: Market,
+    snapshot: MarketSnapshot,
+    book: OrderBook | None,
+    cfg: FilterConfig,
+    *,
+    now: datetime | None = None,
+) -> Candidate | None:
+    """Return a Candidate if all rules pass; otherwise None."""
+    candidate, _reason = classify_polymarket_candidate(market, snapshot, book, cfg, now=now)
+    return candidate
