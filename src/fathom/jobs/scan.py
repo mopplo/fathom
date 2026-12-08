@@ -11,7 +11,7 @@ from fathom.notify.telegram import TelegramNotifier
 from fathom.research.budget import BudgetBreaker
 from fathom.research.client import OpenCodeGoClient
 from fathom.risk.sizing import evaluate_risk
-from fathom.scan.filters import FilterConfig, filter_polymarket_candidate
+from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
 
 logger = logging.getLogger("fathom.scan")
 
@@ -22,7 +22,22 @@ def run() -> int:
     adapter = PolymarketAdapter(settings)
     research = OpenCodeGoClient(settings)
     notifier = TelegramNotifier(settings)
-    detail: dict = {"candidates": 0, "forecasts": 0, "notified": 0, "skipped_budget": 0}
+    detail: dict = {
+        "candidates": 0,
+        "forecasts": 0,
+        "notified": 0,
+        "skipped_budget": 0,
+        "market_errors": 0,
+        "listed": 0,
+        "tradable_listed": 0,
+        "reject_price_band": 0,
+        "reject_price_missing": 0,
+        "reject_liquidity": 0,
+        "reject_volume": 0,
+        "reject_spread": 0,
+        "reject_hours": 0,
+        "reject_category": 0,
+    }
 
     try:
         with connection(settings) as conn:
@@ -31,10 +46,11 @@ def run() -> int:
             try:
                 cfg = FilterConfig.from_settings(settings)
                 budget = BudgetBreaker(conn, settings.llm_daily_budget_usd)
-                markets = adapter.list_markets(limit=80)
+                markets = adapter.list_tradable_markets()
+                detail["tradable_listed"] = len(markets)
+                detail["listed"] = len(markets)
                 estimates_done = 0
 
-                detail["market_errors"] = 0
                 for market in markets:
                     try:
                         repos.upsert_market(conn, market)
@@ -42,8 +58,12 @@ def run() -> int:
                         snap = adapter.snapshot(market.market_id, raw=market.raw or None)
                         snap_id = repos.insert_snapshot(conn, snap)
                         book = adapter.orderbook(market.market_id)
-                        candidate = filter_polymarket_candidate(market, snap, book, cfg)
+                        candidate, reason = classify_polymarket_candidate(
+                            market, snap, book, cfg
+                        )
                         if candidate is None:
+                            if reason in detail:
+                                detail[reason] += 1
                             continue
                         cand_id = repos.insert_candidate(conn, candidate, snap_id)
                         detail["candidates"] += 1

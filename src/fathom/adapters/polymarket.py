@@ -87,6 +87,90 @@ class PolymarketAdapter:
             markets.append(self._to_market(row))
         return markets
 
+    def list_tradable_markets(
+        self,
+        *,
+        target: int | None = None,
+        max_pages: int | None = None,
+        page_size: int | None = None,
+        now: datetime | None = None,
+    ) -> list[Market]:
+        """Page Gamma markets ordered by volume until enough mid-price names exist."""
+        target = target if target is not None else self.settings.scan_target_markets
+        max_pages = max_pages if max_pages is not None else self.settings.scan_max_pages
+        page_size = page_size if page_size is not None else self.settings.scan_page_size
+        current = now or datetime.now(UTC)
+
+        if self._markets_payload is not None:
+            out: list[Market] = []
+            for row in self._markets_payload:
+                self._remember(row)
+                market = self._to_market(row)
+                if self._in_price_band(row):
+                    out.append(market)
+                if len(out) >= target:
+                    break
+            return out
+
+        end_min = current.timestamp() + self.settings.min_hours_to_end * 3600
+        end_max = current.timestamp() + self.settings.max_hours_to_end * 3600
+        end_date_min = datetime.fromtimestamp(end_min, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        end_date_max = datetime.fromtimestamp(end_max, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        collected: list[Market] = []
+        seen: set[str] = set()
+        order_field = "volume24hr"
+        for page in range(max_pages):
+            params: dict[str, Any] = {
+                "limit": page_size,
+                "offset": page * page_size,
+                "active": "true",
+                "closed": "false",
+                "order": order_field,
+                "ascending": "false",
+                "liquidity_num_min": self.settings.min_liquidity,
+                "volume_num_min": self.settings.min_volume_24h,
+                "end_date_min": end_date_min,
+                "end_date_max": end_date_max,
+            }
+            resp = self._http().get(
+                f"{self.settings.polymarket_gamma_base}/markets",
+                params=params,
+            )
+            if resp.status_code == 422 and order_field == "volume24hr":
+                order_field = "volume_num"
+                params["order"] = order_field
+                resp = self._http().get(
+                    f"{self.settings.polymarket_gamma_base}/markets",
+                    params=params,
+                )
+            resp.raise_for_status()
+            rows = resp.json()
+            if not isinstance(rows, list):
+                rows = rows.get("data", []) or rows.get("markets", [])
+            if not rows:
+                break
+            for row in rows:
+                self._remember(row)
+                market = self._to_market(row)
+                if market.market_id in seen:
+                    continue
+                if not self._in_price_band(row):
+                    continue
+                seen.add(market.market_id)
+                collected.append(market)
+                if len(collected) >= target:
+                    return collected
+            if len(rows) < page_size:
+                break
+        return collected
+
+    def _in_price_band(self, row: dict[str, Any]) -> bool:
+        yes = self._yes_price(row)
+        if yes is None:
+            return False
+        return self.settings.min_price <= yes <= self.settings.max_price
+
     def snapshot(self, market_id: str, *, raw: dict[str, Any] | None = None) -> MarketSnapshot:
         market = raw or self._fetch_market(market_id)
         self._remember(market)
