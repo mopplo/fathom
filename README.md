@@ -52,17 +52,20 @@ supabase db reset   # applies supabase/migrations
 
 Point `DATABASE_URL` at the local Postgres URL printed by `supabase status` (often `postgresql://postgres:postgres@127.0.0.1:54322/postgres`).
 
-### Worker panel
+### Worker panel (v0.2 geek board)
 
-Panel UI is a dark research desk (IBM Plex + cold cyan). Deploy from `web/` (monorepo root is not the Worker root):
+Single-screen Preact board (`web/app`) with PRED / CRYPTO / CHAIN lanes. Browser connects directly to Polymarket CLOB WS and Binance vision trade WS for live prices; scan cron still discovers the watchlist. Deploy from `web/` (monorepo root is not the Worker root):
 
 ```bash
 cd web
 npm install
-npx wrangler dev
+npm run build          # vite → dist/
+npx wrangler dev       # serves Worker API + assets
 # production:
-npx wrangler deploy
+npm run deploy         # vite build && wrangler deploy
 ```
+
+If Cloudflare Git integration builds this Worker, set **Root directory** = `web`, **Build command** = `npm run build`.
 
 Set secrets for production:
 
@@ -73,12 +76,14 @@ npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put FILL_FORM_TOKEN
-npx wrangler deploy
+npm run deploy
 ```
+
+Also run [`supabase/migrations/20261208000000_grants.sql`](supabase/migrations/20261208000000_grants.sql) so PostgREST roles can read tables.
 
 Bind custom domain `fathom.mopplo.com` in the Cloudflare dashboard (Workers → Triggers → Custom Domains).
 
-Put **Cloudflare Access** in front of the panel routes. Exclude `/telegram/webhook` from Access and verify `X-Telegram-Bot-Api-Secret-Token` instead (already implemented).
+Put **Cloudflare Access** in front of the panel routes. Exclude `/telegram/webhook` and optionally `/api/*` from Access as needed; verify `X-Telegram-Bot-Api-Secret-Token` on the webhook (already implemented).
 
 ## Production setup checklist
 

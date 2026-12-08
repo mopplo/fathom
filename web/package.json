@@ -1,21 +1,28 @@
 {
   "name": "fathom-web",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
-    "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test src/telegram.test.ts"
+    "dev:app": "vite",
+    "build": "vite build",
+    "deploy": "vite build && wrangler deploy",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p app/tsconfig.json",
+    "typecheck:app": "tsc --noEmit -p app/tsconfig.json",
+    "test": "node --experimental-strip-types --test src/telegram.test.ts src/board.test.ts app/ws/parse.test.ts app/lib/edge.test.ts"
   },
   "dependencies": {
+    "@preact/signals": "^2.11.4",
     "@supabase/supabase-js": "^2.49.1",
-    "hono": "^4.7.2"
+    "hono": "^4.7.2",
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261201.1",
+    "@preact/preset-vite": "^2.10.6",
     "typescript": "^5.8.2",
+    "vite": "^8.4.2",
     "wrangler": "^4.0.0"
   }
 }

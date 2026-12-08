@@ -19,6 +19,7 @@ htmlcov/
 web/node_modules/
 web/.wrangler/
 web/dist/
+web/app/dist/
 
 # Supabase
 supabase/.branches/
