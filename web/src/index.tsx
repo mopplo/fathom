@@ -6,6 +6,54 @@ import { parseCallbackData, verifyTelegramSecret } from "./telegram";
 
 const app = new Hono<{ Bindings: Env }>();
 
+/** Diagnostic: confirms Worker can read the same DB Actions writes to. */
+app.get("/api/db-check", async (c) => {
+  const url = (c.env.SUPABASE_URL || "").trim();
+  const key = (c.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  const keyKind = key.startsWith("sb_secret_")
+    ? "secret"
+    : key.startsWith("sb_publishable_")
+      ? "publishable"
+      : key.startsWith("eyJ")
+        ? "legacy_jwt"
+        : key
+          ? "unknown"
+          : "missing";
+  if (!url || !key) {
+    return c.json(
+      {
+        ok: false,
+        has_url: Boolean(url),
+        key_kind: keyKind,
+        error: "Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY on Worker",
+      },
+      500,
+    );
+  }
+  const db = supabase(c.env);
+  const [jobs, cands] = await Promise.all([
+    db.from("job_runs").select("id,job_name,status,started_at", { count: "exact" }).order("started_at", { ascending: false }).limit(3),
+    db.from("candidates").select("id", { count: "exact", head: true }),
+  ]);
+  const err = jobs.error?.message || cands.error?.message || null;
+  return c.json({
+    ok: !err,
+    has_url: true,
+    project_host: (() => {
+      try {
+        return new URL(url).host;
+      } catch {
+        return "invalid_url";
+      }
+    })(),
+    key_kind: keyKind,
+    job_runs_count: jobs.count,
+    candidates_count: cands.count,
+    latest_jobs: jobs.data,
+    error: err,
+  });
+});
+
 app.get("/", async (c) => {
   const db = supabase(c.env);
   const [candRes, forecastRes, outcomeRes, jobs] = await Promise.all([
