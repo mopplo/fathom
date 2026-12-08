@@ -83,15 +83,16 @@ app.get("/candidates", async (c) => {
       .order("created_at", { ascending: false })
       .limit(50),
   ]);
-  let forecasts = forecastRes.data;
+  let forecasts: Array<Record<string, unknown>> | null = forecastRes.data as Array<
+    Record<string, unknown>
+  > | null;
   if (!forecasts && forecastRes.error) {
-    forecasts = (
-      await db
-        .from("forecasts")
-        .select("id,p,m,confidence,created_at,market_id,rationale")
-        .order("created_at", { ascending: false })
-        .limit(50)
-    ).data;
+    const fallback = await db
+      .from("forecasts")
+      .select("id,p,m,confidence,created_at,market_id,rationale")
+      .order("created_at", { ascending: false })
+      .limit(50);
+    forecasts = fallback.data as Array<Record<string, unknown>> | null;
   }
 
   return c.html(
