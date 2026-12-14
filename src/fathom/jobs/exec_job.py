@@ -89,9 +89,15 @@ def run_once(
                 logger.info("exec done: %s", detail)
                 return 0
             except Exception as exc:
-                repos.finish_job_run(conn, job_id, status="error", detail=detail, error=str(exc))
-                conn.commit()
                 logger.exception("exec failed")
+                try:
+                    conn.rollback()
+                    repos.finish_job_run(
+                        conn, job_id, status="error", detail=detail, error=str(exc)
+                    )
+                    conn.commit()
+                except Exception:
+                    logger.exception("failed to record job error after rollback")
                 return 1
     finally:
         if live_adapter is not None:

@@ -1,0 +1,24 @@
+[Unit]
+Description=Fathom exec runner (paper or live)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=fathom
+WorkingDirectory=/opt/fathom
+EnvironmentFile=/opt/fathom/.env
+# Override in drop-in or .env: EXEC_ARGS=--live --strategies cex_ma --loop
+Environment=EXEC_ARGS=--mode paper --strategies cex_ma,pred_edge --loop
+ExecStart=/opt/fathom/.venv/bin/fathom-exec $EXEC_ARGS
+Restart=always
+RestartSec=15
+# Soften blast radius if the process wedges
+TimeoutStopSec=30
+
+# Hardening (adjust if you need outbound quirks)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

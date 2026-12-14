@@ -82,24 +82,31 @@ Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TEL
 
 **Micro-live defaults:** bankroll $100, max order $10 (lower `max_order_usd` in DB before going live), daily loss $5 (auto-halt), max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first.
 
-### Live runbook (CRYPTO)
+### Live / always-on runner (Fly or Oracle)
 
-1. Run paper for ≥14 days; confirm fills and positive realized PnL in `exec_*`.
-2. `uv sync --extra live`; set `BINANCE_API_KEY` / `SECRET`, keep `BINANCE_TESTNET=1`.
-3. SQL: `UPDATE exec_controls SET mode='live', max_order_usd=10, daily_loss_limit_usd=5 WHERE strategy='cex_ma_paper';`
-4. `EXEC_LIVE_ENABLED=1 uv run fathom-exec --live --strategies cex_ma --loop`
-5. Telegram: `/status`, `/pause cex_ma_paper`, `/kill`. Board: EXEC strip + EXEC tape filter.
-6. Only after testnet is clean, set `BINANCE_TESTNET=0` with tiny bankroll.
+Paper can stay on GHA. For a 7×24 tick loop (paper or live), deploy the Docker/systemd runner:
 
-Sample systemd unit:
+- Guide: [docs/deploy-live-runner.md](docs/deploy-live-runner.md)
+- [`Dockerfile`](Dockerfile) + [`fly.toml`](fly.toml) (region `nrt`, `--ha=false`)
+- Oracle: [`deploy/oracle/fathom-exec.service`](deploy/oracle/fathom-exec.service)
 
-```ini
-[Service]
-WorkingDirectory=/opt/fathom
-EnvironmentFile=/opt/fathom/.env
-ExecStart=/opt/fathom/.venv/bin/fathom-exec --live --strategies cex_ma --loop
-Restart=always
+Quick Fly (paper loop first):
+
+```bash
+fly auth login
+fly secrets set DATABASE_URL="..." EXEC_LIVE_ENABLED=0 BINANCE_TESTNET=1
+fly deploy --ha=false
 ```
+
+Live CRYPTO checklist:
+
+1. Paper ≥14 days with positive PnL in `exec_*`.
+2. Secrets: `BINANCE_API_KEY` / `SECRET`, `BINANCE_TESTNET=1`, `EXEC_LIVE_ENABLED=1`.
+3. SQL: `UPDATE exec_controls SET mode='live', max_order_usd=10 WHERE strategy='cex_ma_paper';`
+4. `EXEC_ARGS=--live --strategies cex_ma --loop` then redeploy / restart.
+5. Telegram `/kill` or board halt; only then flip `BINANCE_TESTNET=0` with tiny bankroll.
+
+Fly Free plan needs a **card** for always-on (~$5/mo credit); without it Machines stop after ~5 minutes.
 
 ## Production checklist
 
