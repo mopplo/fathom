@@ -93,6 +93,12 @@ class Settings(BaseSettings):
     binance_api_secret: str = Field(default="", alias="BINANCE_API_SECRET")
     binance_testnet: bool = Field(default=True, alias="BINANCE_TESTNET")
 
+    chain_scan_seconds: int = Field(default=300, alias="CHAIN_SCAN_SECONDS")
+    chain_min_liquidity: float = Field(default=50_000.0, alias="CHAIN_MIN_LIQUIDITY")
+    chain_volume_spike_ratio: float = Field(default=3.0, alias="CHAIN_VOLUME_SPIKE_RATIO")
+    chain_price_move_m5_pct: float = Field(default=8.0, alias="CHAIN_PRICE_MOVE_M5_PCT")
+    chain_max_pairs: int = Field(default=80, alias="CHAIN_MAX_PAIRS")
+
     @property
     def blacklist_categories(self) -> set[str]:
         if not self.category_blacklist.strip():

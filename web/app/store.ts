@@ -1,10 +1,17 @@
 import { signal, computed } from "@preact/signals";
-import type { BoardItem, CryptoResponse, ExecResponse, StatusResponse } from "./api";
+import type {
+  BoardItem,
+  ChainResponse,
+  CryptoResponse,
+  ExecResponse,
+  OverviewResponse,
+  StatusResponse,
+} from "./api";
 import { liveEdge } from "./lib/edge";
 
-export type Lane = "PRED" | "CRYPTO" | "CHAIN";
+export type Lane = "OVERVIEW" | "PRED" | "CRYPTO" | "CHAIN";
 export type ConnState = "LIVE" | "RECONNECTING" | "STALE" | "OFF";
-export type DrawerId = "journal" | "calibration" | "llm" | "fill" | "keys" | null;
+export type DrawerId = "journal" | "calibration" | "llm" | "fill" | "keys" | "exec" | null;
 export type TapeFilter = "ALL" | "EXEC";
 
 export type LiveQuote = {
@@ -16,9 +23,10 @@ export type LiveQuote = {
   flashUntil: number;
 };
 
-export const lane = signal<Lane>("PRED");
+export const lane = signal<Lane>("OVERVIEW");
 export const query = signal("");
 export const selectedId = signal<string | null>(null);
+export const selectedChainKey = signal<string | null>(null);
 export const drawer = signal<DrawerId>(null);
 export const commandOpen = signal(false);
 export const fillToken = signal(localStorage.getItem("fathom_token") || "");
@@ -27,6 +35,8 @@ export const boardItems = signal<BoardItem[]>([]);
 export const crypto = signal<CryptoResponse | null>(null);
 export const status = signal<StatusResponse | null>(null);
 export const execState = signal<ExecResponse | null>(null);
+export const overview = signal<OverviewResponse | null>(null);
+export const chain = signal<ChainResponse | null>(null);
 export const tapeFilter = signal<TapeFilter>("ALL");
 export const loadError = signal<string | null>(null);
 
@@ -52,6 +62,16 @@ export const selectedItem = computed(() => {
   const id = selectedId.value;
   if (!id) return filteredItems.value[0] ?? null;
   return boardItems.value.find((i) => i.market_id === id) ?? filteredItems.value[0] ?? null;
+});
+
+export const selectedChainPair = computed(() => {
+  const key = selectedChainKey.value;
+  const pairs = chain.value?.pairs ?? [];
+  if (!pairs.length) return null;
+  if (!key) return pairs[0] ?? null;
+  return (
+    pairs.find((p) => `${p.chain_id}:${p.pair_address}` === key) ?? pairs[0] ?? null
+  );
 });
 
 export function setFillToken(token: string) {

@@ -191,10 +191,13 @@ docker run -d --name fathom-exec --restart unless-stopped \
 
 ## 冒烟检查
 
-1. Supabase `job_runs` 大约每分钟出现 `exec_paper` 或 `exec_live`。
-2. 看板 EXEC 条有更新；EXEC tape 能看到下单 / 拒单。
-3. Telegram `/status` 能列出策略；`/kill` 后 `halted=true`。
-4. Live testnet：币安测试网有成交，reconcile 不误杀停机。
+1. Supabase `job_runs` 大约每分钟出现 `exec_paper` 或 `exec_live`；约每 5 分钟出现 `chain_scan`。
+2. 看板 Overview 心跳：scan / exec / settle / chain；CHAIN 轨有 pairs/signals。
+3. 看板 EXEC 条有更新；EXEC tape 能看到下单 / 拒单。
+4. Telegram `/status` 能列出策略；`/kill` 后 `halted=true`。
+5. Live testnet：币安测试网有成交，reconcile 不误杀停机。
+
+上线 v0.4 前在 Supabase 执行 `supabase/migrations/20261215000000_chain.sql`，并 redeploy Worker + `fly deploy --ha=false`。
 
 ## 不在本文范围
 

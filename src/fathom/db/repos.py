@@ -798,6 +798,91 @@ def list_open_pred_exec_markets(conn: psycopg.Connection, strategy: str) -> set[
     return {str(r["symbol_or_market"]) for r in rows}
 
 
+def upsert_chain_pair(conn: psycopg.Connection, pair: dict[str, Any]) -> None:
+    conn.execute(
+        """
+        INSERT INTO chain_pairs (
+          chain_id, pair_address, base_symbol, quote_symbol, dex_id, url,
+          price_usd, liquidity_usd, volume_h1, volume_h24,
+          price_change_m5, price_change_h1, price_change_h24,
+          txns_h1_buys, txns_h1_sells, fdv, pair_created_at, updated_at
+        ) VALUES (
+          %(chain_id)s, %(pair_address)s, %(base_symbol)s, %(quote_symbol)s, %(dex_id)s, %(url)s,
+          %(price_usd)s, %(liquidity_usd)s, %(volume_h1)s, %(volume_h24)s,
+          %(price_change_m5)s, %(price_change_h1)s, %(price_change_h24)s,
+          %(txns_h1_buys)s, %(txns_h1_sells)s, %(fdv)s, %(pair_created_at)s, NOW()
+        )
+        ON CONFLICT (chain_id, pair_address) DO UPDATE SET
+          base_symbol = EXCLUDED.base_symbol,
+          quote_symbol = EXCLUDED.quote_symbol,
+          dex_id = EXCLUDED.dex_id,
+          url = EXCLUDED.url,
+          price_usd = EXCLUDED.price_usd,
+          liquidity_usd = EXCLUDED.liquidity_usd,
+          volume_h1 = EXCLUDED.volume_h1,
+          volume_h24 = EXCLUDED.volume_h24,
+          price_change_m5 = EXCLUDED.price_change_m5,
+          price_change_h1 = EXCLUDED.price_change_h1,
+          price_change_h24 = EXCLUDED.price_change_h24,
+          txns_h1_buys = EXCLUDED.txns_h1_buys,
+          txns_h1_sells = EXCLUDED.txns_h1_sells,
+          fdv = EXCLUDED.fdv,
+          pair_created_at = EXCLUDED.pair_created_at,
+          updated_at = NOW()
+        """,
+        {
+            "chain_id": pair["chain_id"],
+            "pair_address": pair["pair_address"],
+            "base_symbol": pair.get("base_symbol") or "",
+            "quote_symbol": pair.get("quote_symbol") or "",
+            "dex_id": pair.get("dex_id") or "",
+            "url": pair.get("url") or "",
+            "price_usd": pair.get("price_usd"),
+            "liquidity_usd": pair.get("liquidity_usd"),
+            "volume_h1": pair.get("volume_h1"),
+            "volume_h24": pair.get("volume_h24"),
+            "price_change_m5": pair.get("price_change_m5"),
+            "price_change_h1": pair.get("price_change_h1"),
+            "price_change_h24": pair.get("price_change_h24"),
+            "txns_h1_buys": pair.get("txns_h1_buys"),
+            "txns_h1_sells": pair.get("txns_h1_sells"),
+            "fdv": pair.get("fdv"),
+            "pair_created_at": pair.get("pair_created_at"),
+        },
+    )
+
+
+def insert_chain_signal(
+    conn: psycopg.Connection,
+    *,
+    chain_id: str,
+    pair_address: str,
+    kind: str,
+    score: float,
+    reason: str,
+    snapshot: dict[str, Any] | None = None,
+) -> int:
+    row = conn.execute(
+        """
+        INSERT INTO chain_signals
+          (pair_address, chain_id, kind, score, reason, snapshot)
+        VALUES
+          (%(pair_address)s, %(chain_id)s, %(kind)s, %(score)s, %(reason)s, %(snapshot)s::jsonb)
+        RETURNING id
+        """,
+        {
+            "pair_address": pair_address,
+            "chain_id": chain_id,
+            "kind": kind,
+            "score": score,
+            "reason": reason,
+            "snapshot": json.dumps(snapshot or {}),
+        },
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
 def settle_pred_exec_positions(
     conn: psycopg.Connection, *, market_id: str, outcome_yes: bool
 ) -> int:

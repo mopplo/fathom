@@ -1,7 +1,9 @@
 # Fathom
 
 Multi-market research and **automated paper / micro-live** execution OS.  
-Runs on a free stack: GitHub Actions (paper compute) + Supabase (Postgres) + Cloudflare Worker (board / Telegram). Live CRYPTO spot runs on a **local or non-US VPS** (Binance blocks typical GHA IPs).
+Runs on a free stack: GitHub Actions (scan/settle) + Supabase + Cloudflare Worker (board) + Fly/Oracle (`fathom-exec` loop with paper + CHAIN DexScreener scan). Live CRYPTO spot is gated and optional.
+
+**v0.4 board:** Overview (pipeline heartbeats + funnel), PRED/CRYPTO/CHAIN inspectors (book/depth/sparklines), CHAIN via DexScreener.
 
 ## What it proves
 
@@ -45,8 +47,11 @@ Job CLIs (need `DATABASE_URL`):
 uv run fathom-scan
 uv run fathom-exec --mode paper --strategies cex_ma,pred_edge
 uv run fathom-cex-paper          # alias → cex_ma paper only
+uv run fathom-chain-scan         # DexScreener → chain_pairs / chain_signals
 uv run fathom-settle
 ```
+
+Apply migrations including `20261215000000_chain.sql` on Supabase before CHAIN lane works. Fly `--loop` runs chain_scan every `CHAIN_SCAN_SECONDS` (default 300) without stopping paper on failure.
 
 ### Database (Supabase)
 

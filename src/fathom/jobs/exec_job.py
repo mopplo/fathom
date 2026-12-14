@@ -13,6 +13,7 @@ from fathom.exec.engine import ExecutionEngine
 from fathom.exec.live_gate import check_live_gate
 from fathom.exec.reconcile import reconcile_live_crypto
 from fathom.exec.strategies import strategy_control_name
+from fathom.jobs.chain_scan import run_chain_scan
 
 logger = logging.getLogger("fathom.exec_job")
 
@@ -104,6 +105,36 @@ def run_once(
             live_adapter.close()
 
 
+def maybe_run_chain_scan(last_chain_at: float) -> float:
+    """Run chain scan if interval elapsed. Failures are isolated from paper exec."""
+    settings = get_settings()
+    now = time.time()
+    if now - last_chain_at < max(60, settings.chain_scan_seconds):
+        return last_chain_at
+    try:
+        with connection(settings) as conn:
+            job_id = repos.start_job_run(conn, "chain_scan")
+            conn.commit()
+            try:
+                detail = run_chain_scan(conn, settings)
+                repos.finish_job_run(conn, job_id, status="ok", detail=detail)
+                conn.commit()
+                logger.info("chain_scan done: %s", detail)
+            except Exception as exc:
+                logger.exception("chain_scan failed (isolated)")
+                try:
+                    conn.rollback()
+                    repos.finish_job_run(
+                        conn, job_id, status="error", detail={}, error=str(exc)
+                    )
+                    conn.commit()
+                except Exception:
+                    logger.exception("failed to record chain_scan error")
+    except Exception:
+        logger.exception("chain_scan connection failed (isolated)")
+    return now
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="fathom-exec")
@@ -128,19 +159,34 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Loop forever (live runner); uses EXEC_LIVE_TICK_SECONDS",
     )
+    parser.add_argument(
+        "--with-chain",
+        action="store_true",
+        default=True,
+        help="In --loop mode, also run chain_scan on CHAIN_SCAN_SECONDS (default on)",
+    )
+    parser.add_argument(
+        "--no-chain",
+        action="store_true",
+        help="Disable chain scan in loop",
+    )
     args = parser.parse_args(argv)
     strategies = _parse_strategies(args.strategies)
     settings = get_settings()
+    with_chain = bool(args.with_chain) and not args.no_chain
 
     if args.live and not settings.exec_live_enabled:
         logger.error("EXEC_LIVE_ENABLED is not set; refusing to start live runner")
         sys.exit(2)
 
     if args.loop:
+        last_chain = 0.0
         while True:
             code = run_once(strategies=strategies, mode=args.mode, live=args.live)
             if code not in (0, 1):
                 sys.exit(code)
+            if with_chain:
+                last_chain = maybe_run_chain_scan(last_chain)
             time.sleep(max(5, settings.exec_live_tick_seconds))
     else:
         sys.exit(run_once(strategies=strategies, mode=args.mode, live=args.live))

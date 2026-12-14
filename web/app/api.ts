@@ -73,6 +73,58 @@ export type ExecResponse = {
   orders: Array<Record<string, unknown>>;
   today_pnl_by_strategy: Record<string, number>;
   by_lane: Record<string, ExecLaneStatus[]>;
+  equity_series?: Record<string, { t: string; equity: number }[]>;
+};
+
+export type Heartbeat = {
+  status: string | null;
+  at: string | null;
+  age_min: number | null;
+  health: "ok" | "warn" | "bad" | "off";
+  detail: Record<string, unknown> | null;
+  error: string | null;
+};
+
+export type OverviewResponse = {
+  generated_at: string;
+  heartbeats: {
+    scan: Heartbeat;
+    exec: Heartbeat;
+    settle: Heartbeat;
+    chain: Heartbeat;
+  };
+  funnel: {
+    candidates_today: number;
+    forecasts_today: number;
+    orders_today: number;
+    fills_today: number;
+    chain_signals_today: number;
+    candidates_total: number;
+    forecasts_total: number;
+  };
+  empty_reasons: Record<string, string>;
+  calibration: {
+    n: number;
+    mean_brier_ai: number | null;
+    mean_brier_market: number | null;
+    ai_beats_market: boolean | null;
+  };
+  recent_orders: Array<Record<string, unknown>>;
+};
+
+export type ChainPair = Record<string, unknown> & {
+  chain_id: string;
+  pair_address: string;
+  base_symbol?: string;
+  quote_symbol?: string;
+};
+
+export type ChainResponse = {
+  lane: string;
+  pairs: ChainPair[];
+  signals: Array<Record<string, unknown>>;
+  generated_at: string;
+  error?: string;
 };
 
 async function getJson<T>(path: string): Promise<T> {
@@ -86,6 +138,8 @@ export const api = {
   crypto: () => getJson<CryptoResponse>("/api/crypto"),
   status: () => getJson<StatusResponse>("/api/status"),
   exec: () => getJson<ExecResponse>("/api/exec"),
+  overview: () => getJson<OverviewResponse>("/api/overview"),
+  chain: () => getJson<ChainResponse>("/api/chain"),
   journal: () => getJson<{ decisions: unknown[]; trades: unknown[] }>("/api/journal"),
   calibration: () =>
     getJson<{
@@ -136,3 +190,53 @@ export const api = {
     return res.json();
   },
 };
+
+/** Browser-side public market data (no Worker proxy). */
+export async function fetchPolyBook(tokenId: string): Promise<{ bids: [number, number][]; asks: [number, number][] }> {
+  const res = await fetch(`https://clob.polymarket.com/book?token_id=${encodeURIComponent(tokenId)}`);
+  if (!res.ok) throw new Error(`poly book ${res.status}`);
+  const data = (await res.json()) as {
+    bids?: { price: string; size: string }[];
+    asks?: { price: string; size: string }[];
+  };
+  const bids = (data.bids ?? [])
+    .map((l) => [Number(l.price), Number(l.size)] as [number, number])
+    .filter((x) => Number.isFinite(x[0]) && Number.isFinite(x[1]))
+    .slice(0, 10);
+  const asks = (data.asks ?? [])
+    .map((l) => [Number(l.price), Number(l.size)] as [number, number])
+    .filter((x) => Number.isFinite(x[0]) && Number.isFinite(x[1]))
+    .slice(0, 10);
+  return { bids, asks };
+}
+
+export async function fetchPolyHistory(tokenId: string, fidelity = 60): Promise<number[]> {
+  const end = Math.floor(Date.now() / 1000);
+  const start = end - 24 * 3600;
+  const url = `https://clob.polymarket.com/prices-history?market=${encodeURIComponent(tokenId)}&startTs=${start}&endTs=${end}&fidelity=${fidelity}`;
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = (await res.json()) as { history?: { t: number; p: number }[] };
+  return (data.history ?? []).map((h) => Number(h.p)).filter((n) => Number.isFinite(n));
+}
+
+export async function fetchBinanceDepth(symbol: string): Promise<{ bids: [number, number][]; asks: [number, number][] }> {
+  const res = await fetch(
+    `https://data-api.binance.vision/api/v3/depth?symbol=${encodeURIComponent(symbol)}&limit=10`,
+  );
+  if (!res.ok) throw new Error(`binance depth ${res.status}`);
+  const data = (await res.json()) as { bids: string[][]; asks: string[][] };
+  return {
+    bids: (data.bids ?? []).map((r) => [Number(r[0]), Number(r[1])] as [number, number]),
+    asks: (data.asks ?? []).map((r) => [Number(r[0]), Number(r[1])] as [number, number]),
+  };
+}
+
+export async function fetchBinanceCloses(symbol: string, interval = "1h", limit = 60): Promise<number[]> {
+  const res = await fetch(
+    `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=${interval}&limit=${limit}`,
+  );
+  if (!res.ok) return [];
+  const data = (await res.json()) as unknown[][];
+  return data.map((row) => Number(row[4])).filter((n) => Number.isFinite(n));
+}

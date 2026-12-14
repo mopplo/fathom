@@ -216,11 +216,197 @@ app.get("/api/crypto", async (c) => {
   });
 });
 
+function ageMinutes(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (!Number.isFinite(t)) return null;
+  return (Date.now() - t) / 60_000;
+}
+
+function jobHealth(
+  status: string | null | undefined,
+  minutes: number | null,
+  staleAfterMin: number,
+): "ok" | "warn" | "bad" | "off" {
+  if (minutes == null) return "off";
+  if (status === "error") return "bad";
+  if (minutes > staleAfterMin) return "warn";
+  if (status === "ok" || status === "running") return "ok";
+  return "warn";
+}
+
+app.get("/api/overview", async (c) => {
+  const db = supabase(c.env);
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const dayIso = todayStart.toISOString();
+
+  const [
+    { data: jobs },
+    { count: candidatesToday },
+    { count: forecastsToday },
+    { count: ordersToday },
+    { count: fillsToday },
+    { count: chainSignalsToday },
+    { count: candidatesAll },
+    { count: forecastsAll },
+    { data: outcomes },
+    { data: recentOrders },
+  ] = await Promise.all([
+    db
+      .from("job_runs")
+      .select("id,job_name,status,started_at,finished_at,detail,error")
+      .order("started_at", { ascending: false })
+      .limit(40),
+    db.from("candidates").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
+    db.from("forecasts").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
+    db.from("exec_orders").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
+    db.from("exec_fills").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
+    db.from("chain_signals").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
+    db.from("candidates").select("*", { count: "exact", head: true }),
+    db.from("forecasts").select("*", { count: "exact", head: true }),
+    db.from("outcomes").select("brier_ai,brier_market"),
+    db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(10),
+  ]);
+
+  const latestByName: Record<string, (typeof jobs extends (infer T)[] | null ? T : never) | null> = {};
+  for (const name of ["scan", "exec_paper", "exec_live", "settle", "chain_scan", "cex_paper"]) {
+    latestByName[name] = (jobs ?? []).find((j) => j.job_name === name) ?? null;
+  }
+  const lastScan = latestByName.scan;
+  const lastExec = latestByName.exec_live ?? latestByName.exec_paper ?? latestByName.cex_paper;
+  const lastSettle = latestByName.settle;
+  const lastChain = latestByName.chain_scan;
+
+  const scanMin = ageMinutes(lastScan?.finished_at || lastScan?.started_at);
+  const execMin = ageMinutes(lastExec?.finished_at || lastExec?.started_at);
+  const settleMin = ageMinutes(lastSettle?.finished_at || lastSettle?.started_at);
+  const chainMin = ageMinutes(lastChain?.finished_at || lastChain?.started_at);
+
+  const scanDetail = (lastScan?.detail || {}) as Record<string, unknown>;
+  const emptyReasons: Record<string, string> = {
+    PRED:
+      !lastScan
+        ? "No scan has run yet — enable GitHub Action scan or run fathom-scan"
+        : (candidatesToday ?? 0) === 0
+          ? `Last scan ${scanMin?.toFixed(0) ?? "?"}m ago; 0 candidates today${
+              scanDetail.reject_price_band != null
+                ? ` (reject_price_band ${String(scanDetail.reject_price_band)})`
+                : ""
+            }`
+          : (forecastsToday ?? 0) === 0
+            ? `Have ${candidatesToday} candidates today but 0 forecasts (LLM budget or errors)`
+            : "PRED has data — open the lane",
+    CRYPTO: "CRYPTO waits for MA cross on BTC/ETH (most ticks have 0 signals)",
+    CHAIN:
+      !lastChain
+        ? "No chain_scan yet — Fly loop with --with-chain or run fathom-chain-scan"
+        : (chainSignalsToday ?? 0) === 0
+          ? `Last chain_scan ${chainMin?.toFixed(0) ?? "?"}m ago; 0 signals today (filters may be tight)`
+          : "CHAIN has signals — open the lane",
+  };
+
+  const rows = outcomes ?? [];
+  const n = rows.length;
+  const avgAi = n ? rows.reduce((s, r) => s + Number(r.brier_ai), 0) / n : null;
+  const avgM = n ? rows.reduce((s, r) => s + Number(r.brier_market), 0) / n : null;
+
+  return c.json({
+    generated_at: new Date().toISOString(),
+    heartbeats: {
+      scan: {
+        status: lastScan?.status ?? null,
+        at: lastScan?.finished_at || lastScan?.started_at || null,
+        age_min: scanMin,
+        health: jobHealth(lastScan?.status, scanMin, 180),
+        detail: lastScan?.detail ?? null,
+        error: lastScan?.error ?? null,
+      },
+      exec: {
+        status: lastExec?.status ?? null,
+        at: lastExec?.finished_at || lastExec?.started_at || null,
+        age_min: execMin,
+        health: jobHealth(lastExec?.status, execMin, 5),
+        detail: lastExec?.detail ?? null,
+        error: lastExec?.error ?? null,
+      },
+      settle: {
+        status: lastSettle?.status ?? null,
+        at: lastSettle?.finished_at || lastSettle?.started_at || null,
+        age_min: settleMin,
+        health: jobHealth(lastSettle?.status, settleMin, 1440),
+        detail: lastSettle?.detail ?? null,
+        error: lastSettle?.error ?? null,
+      },
+      chain: {
+        status: lastChain?.status ?? null,
+        at: lastChain?.finished_at || lastChain?.started_at || null,
+        age_min: chainMin,
+        health: jobHealth(lastChain?.status, chainMin, 15),
+        detail: lastChain?.detail ?? null,
+        error: lastChain?.error ?? null,
+      },
+    },
+    funnel: {
+      candidates_today: candidatesToday ?? 0,
+      forecasts_today: forecastsToday ?? 0,
+      orders_today: ordersToday ?? 0,
+      fills_today: fillsToday ?? 0,
+      chain_signals_today: chainSignalsToday ?? 0,
+      candidates_total: candidatesAll ?? 0,
+      forecasts_total: forecastsAll ?? 0,
+    },
+    empty_reasons: emptyReasons,
+    calibration: {
+      n,
+      mean_brier_ai: avgAi,
+      mean_brier_market: avgM,
+      ai_beats_market: avgAi != null && avgM != null ? avgAi < avgM : null,
+    },
+    recent_orders: recentOrders ?? [],
+  });
+});
+
+app.get("/api/chain", async (c) => {
+  const db = supabase(c.env);
+  const since = new Date(Date.now() - 24 * 3600_000).toISOString();
+  const [{ data: pairs, error: pErr }, { data: signals, error: sErr }] = await Promise.all([
+    db
+      .from("chain_pairs")
+      .select("*")
+      .order("volume_h24", { ascending: false, nullsFirst: false })
+      .limit(50),
+    db
+      .from("chain_signals")
+      .select("*")
+      .gte("created_at", since)
+      .order("created_at", { ascending: false })
+      .limit(100),
+  ]);
+  if (pErr || sErr) {
+    return c.json(
+      {
+        error: pErr?.message || sErr?.message || "chain query failed",
+        pairs: [],
+        signals: [],
+        generated_at: new Date().toISOString(),
+      },
+      500,
+    );
+  }
+  return c.json({
+    lane: "CHAIN",
+    pairs: pairs ?? [],
+    signals: signals ?? [],
+    generated_at: new Date().toISOString(),
+  });
+});
+
 app.get("/api/exec", async (c) => {
   const db = supabase(c.env);
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
-  const [{ data: controls }, { data: positions }, { data: orders }, { data: fills }] =
+  const [{ data: controls }, { data: positions }, { data: orders }, { data: fills }, { data: allFills }] =
     await Promise.all([
       db.from("exec_controls").select("*").order("strategy"),
       db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
@@ -230,20 +416,51 @@ app.get("/api/exec", async (c) => {
         .select("id,order_id,price,qty,fee_usd,mode,created_at")
         .gte("created_at", todayStart.toISOString())
         .limit(200),
+      db
+        .from("exec_fills")
+        .select("id,order_id,price,qty,fee_usd,mode,created_at")
+        .order("created_at", { ascending: true })
+        .limit(500),
     ]);
 
   const orderById = new Map((orders ?? []).map((o) => [o.id, o]));
+  // For equity series we need sides from orders — fetch order map for allFills
+  const fillOrderIds = [...new Set((allFills ?? []).map((f) => f.order_id))];
+  let fillOrders: Array<Record<string, unknown>> = orders ?? [];
+  if (fillOrderIds.length) {
+    const { data: more } = await db.from("exec_orders").select("*").in("id", fillOrderIds);
+    if (more) {
+      fillOrders = more;
+      for (const o of more) orderById.set(o.id as number, o);
+    }
+  }
+
   const pnlByStrategy: Record<string, number> = {};
   for (const f of fills ?? []) {
     const o = orderById.get(f.order_id);
     if (!o) continue;
     const signed = o.side === "sell" ? 1 : -1;
     const pnl = signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
-    pnlByStrategy[o.strategy] = (pnlByStrategy[o.strategy] ?? 0) + pnl;
+    pnlByStrategy[String(o.strategy)] = (pnlByStrategy[String(o.strategy)] ?? 0) + pnl;
   }
 
-  const byLane: Record<string, { mode: string; halted: boolean; today_pnl: number; loss_limit: number; strategy: string }[]> =
-    { PRED: [], CRYPTO: [], CHAIN: [] };
+  const equityByStrategy: Record<string, { t: string; equity: number }[]> = {};
+  const running: Record<string, number> = {};
+  for (const f of allFills ?? []) {
+    const o = orderById.get(f.order_id) || fillOrders.find((x) => x.id === f.order_id);
+    if (!o) continue;
+    const strat = String(o.strategy);
+    const signed = o.side === "sell" ? 1 : -1;
+    const pnl = signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
+    running[strat] = (running[strat] ?? 0) + pnl;
+    if (!equityByStrategy[strat]) equityByStrategy[strat] = [];
+    equityByStrategy[strat].push({ t: String(f.created_at), equity: running[strat] });
+  }
+
+  const byLane: Record<
+    string,
+    { mode: string; halted: boolean; today_pnl: number; loss_limit: number; strategy: string }[]
+  > = { PRED: [], CRYPTO: [], CHAIN: [] };
   for (const ctrl of controls ?? []) {
     const lane = String(ctrl.lane || "CRYPTO");
     const entry = {
@@ -264,6 +481,7 @@ app.get("/api/exec", async (c) => {
     orders: orders ?? [],
     today_pnl_by_strategy: pnlByStrategy,
     by_lane: byLane,
+    equity_series: equityByStrategy,
   });
 });
 
