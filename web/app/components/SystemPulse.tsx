@@ -21,12 +21,19 @@ function Heart({
 
 export function SystemPulse({ overview }: { overview: OverviewResponse | null }) {
   const f = overview?.funnel;
+  if (!overview) {
+    return (
+      <div class="system-pulse">
+        <span class="pulse-chip">pipeline loading…</span>
+      </div>
+    );
+  }
   return (
     <div class="system-pulse">
-      <Heart label="scan" hb={overview?.heartbeats.scan} />
-      <Heart label="exec" hb={overview?.heartbeats.exec} />
-      <Heart label="settle" hb={overview?.heartbeats.settle} />
-      <Heart label="chain" hb={overview?.heartbeats.chain} />
+      <Heart label="scan" hb={overview.heartbeats.scan} />
+      <Heart label="exec" hb={overview.heartbeats.exec} />
+      <Heart label="settle" hb={overview.heartbeats.settle} />
+      <Heart label="chain" hb={overview.heartbeats.chain} />
       <span class="pulse-sep">│</span>
       <span class="pulse-chip">
         cand <strong>{fmtNum(f?.candidates_today, 0)}</strong>

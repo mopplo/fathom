@@ -26,6 +26,11 @@ export function Overview({
     <div class="overview">
       <section class="ov-card">
         <div class="section-h">PRED · top edge</div>
+        <div class="meta">
+          today cand <strong>{fmtNum(overview?.funnel.candidates_today, 0)}</strong>
+          {" · "}
+          fcst <strong>{fmtNum(overview?.funnel.forecasts_today, 0)}</strong>
+        </div>
         {topPred.length === 0 ? (
           <EmptyState title="No PRED opportunities" reason={overview?.empty_reasons.PRED} />
         ) : (

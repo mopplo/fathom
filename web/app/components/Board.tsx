@@ -69,21 +69,25 @@ export function Board() {
   });
 
   async function refresh() {
-    const [b, c, s, e, o, ch] = await Promise.all([
-      api.board(),
-      api.crypto(),
+    // Overview/status first so the pulse bar fills before the heavier board payload.
+    const [o, s, e] = await Promise.all([
+      api.overview().catch(() => null),
       api.status(),
       api.exec().catch(() => null),
-      api.overview().catch(() => null),
+    ]);
+    if (o) overview.value = o;
+    status.value = s;
+    if (e) execState.value = e;
+    loadError.value = s.error;
+
+    const [b, c, ch] = await Promise.all([
+      api.board(),
+      api.crypto(),
       api.chain().catch(() => null),
     ]);
     boardItems.value = b.items;
     crypto.value = c;
-    status.value = s;
-    if (e) execState.value = e;
-    if (o) overview.value = o;
     if (ch) chain.value = ch;
-    loadError.value = s.error;
     if (!selectedId.value && b.items[0]) selectedId.value = b.items[0].market_id;
     if (!selectedChainKey.value && ch?.pairs?.[0]) {
       selectedChainKey.value = `${ch.pairs[0].chain_id}:${ch.pairs[0].pair_address}`;

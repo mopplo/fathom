@@ -235,6 +235,29 @@ function jobHealth(
   return "warn";
 }
 
+type JobRunRow = {
+  id: number;
+  job_name: string;
+  status: string;
+  started_at: string;
+  finished_at: string | null;
+  detail: unknown;
+  error: string | null;
+};
+
+async function latestJob(
+  db: ReturnType<typeof supabase>,
+  jobName: string,
+): Promise<JobRunRow | null> {
+  const { data } = await db
+    .from("job_runs")
+    .select("id,job_name,status,started_at,finished_at,detail,error")
+    .eq("job_name", jobName)
+    .order("started_at", { ascending: false })
+    .limit(1);
+  return (data?.[0] as JobRunRow | undefined) ?? null;
+}
+
 app.get("/api/overview", async (c) => {
   const db = supabase(c.env);
   const todayStart = new Date();
@@ -242,7 +265,12 @@ app.get("/api/overview", async (c) => {
   const dayIso = todayStart.toISOString();
 
   const [
-    { data: jobs },
+    lastScan,
+    lastExecPaper,
+    lastExecLive,
+    lastCexPaper,
+    lastSettle,
+    lastChain,
     { count: candidatesToday },
     { count: forecastsToday },
     { count: ordersToday },
@@ -253,11 +281,13 @@ app.get("/api/overview", async (c) => {
     { data: outcomes },
     { data: recentOrders },
   ] = await Promise.all([
-    db
-      .from("job_runs")
-      .select("id,job_name,status,started_at,finished_at,detail,error")
-      .order("started_at", { ascending: false })
-      .limit(40),
+    // Per-name latest — exec ticks every ~1m and would drown scan/settle in a global LIMIT 40.
+    latestJob(db, "scan"),
+    latestJob(db, "exec_paper"),
+    latestJob(db, "exec_live"),
+    latestJob(db, "cex_paper"),
+    latestJob(db, "settle"),
+    latestJob(db, "chain_scan"),
     db.from("candidates").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
     db.from("forecasts").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
     db.from("exec_orders").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
@@ -269,14 +299,7 @@ app.get("/api/overview", async (c) => {
     db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(10),
   ]);
 
-  const latestByName: Record<string, (typeof jobs extends (infer T)[] | null ? T : never) | null> = {};
-  for (const name of ["scan", "exec_paper", "exec_live", "settle", "chain_scan", "cex_paper"]) {
-    latestByName[name] = (jobs ?? []).find((j) => j.job_name === name) ?? null;
-  }
-  const lastScan = latestByName.scan;
-  const lastExec = latestByName.exec_live ?? latestByName.exec_paper ?? latestByName.cex_paper;
-  const lastSettle = latestByName.settle;
-  const lastChain = latestByName.chain_scan;
+  const lastExec = lastExecLive ?? lastExecPaper ?? lastCexPaper;
 
   const scanMin = ageMinutes(lastScan?.finished_at || lastScan?.started_at);
   const execMin = ageMinutes(lastExec?.finished_at || lastExec?.started_at);
@@ -284,18 +307,24 @@ app.get("/api/overview", async (c) => {
   const chainMin = ageMinutes(lastChain?.finished_at || lastChain?.started_at);
 
   const scanDetail = (lastScan?.detail || {}) as Record<string, unknown>;
+  const candToday = candidatesToday ?? 0;
+  const fcstToday = forecastsToday ?? 0;
   const emptyReasons: Record<string, string> = {
     PRED:
-      !lastScan
+      candToday === 0 && (candidatesAll ?? 0) === 0 && !lastScan
         ? "No scan has run yet — enable GitHub Action scan or run fathom-scan"
-        : (candidatesToday ?? 0) === 0
-          ? `Last scan ${scanMin?.toFixed(0) ?? "?"}m ago; 0 candidates today${
+        : candToday === 0
+          ? `0 candidates today${
+              lastScan
+                ? ` · last scan ${scanMin?.toFixed(0) ?? "?"}m ago`
+                : ""
+            }${
               scanDetail.reject_price_band != null
                 ? ` (reject_price_band ${String(scanDetail.reject_price_band)})`
                 : ""
             }`
-          : (forecastsToday ?? 0) === 0
-            ? `Have ${candidatesToday} candidates today but 0 forecasts (LLM budget or errors)`
+          : fcstToday === 0
+            ? `Have ${candToday} candidates today but 0 forecasts (LLM budget or errors)`
             : "PRED has data — open the lane",
     CRYPTO: "CRYPTO waits for MA cross on BTC/ETH (most ticks have 0 signals)",
     CHAIN:
