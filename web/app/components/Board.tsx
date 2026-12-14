@@ -11,6 +11,7 @@ import {
   displayEdge,
   displayMid,
   drawer,
+  execState,
   filteredItems,
   fillToken,
   lane,
@@ -22,6 +23,7 @@ import {
   selectedItem,
   setFillToken,
   status,
+  tapeFilter,
 } from "../store";
 import { connectBinance } from "../ws/binance";
 import { connectPolymarket, type PolyClient } from "../ws/polymarket";
@@ -69,11 +71,17 @@ export function Board() {
     let alive = true;
     const load = async () => {
       try {
-        const [b, c, s] = await Promise.all([api.board(), api.crypto(), api.status()]);
+        const [b, c, s, e] = await Promise.all([
+          api.board(),
+          api.crypto(),
+          api.status(),
+          api.exec().catch(() => null),
+        ]);
         if (!alive) return;
         boardItems.value = b.items;
         crypto.value = c;
         status.value = s;
+        if (e) execState.value = e;
         loadError.value = s.error;
         if (!selectedId.value && b.items[0]) selectedId.value = b.items[0].market_id;
         const ids = b.items.map((i) => i.yes_token_id).filter(Boolean) as string[];
@@ -187,6 +195,12 @@ export function Board() {
   const overall =
     lane.value === "CRYPTO" ? binanceConn.value : lane.value === "PRED" ? polyConn.value : "OFF";
 
+  const laneExec = execState.value?.by_lane?.[lane.value] ?? [];
+  const execOrders = (execState.value?.orders ?? []).filter((o) => {
+    const orderLane = String(o.lane || "");
+    return !orderLane || orderLane === lane.value;
+  });
+
   return (
     <div class="board">
       <header class="topbar">
@@ -221,6 +235,48 @@ export function Board() {
         />
       </header>
 
+      <div class="exec-strip">
+        {laneExec.length === 0 ? (
+          <span class="muted">EXEC · no controls</span>
+        ) : (
+          laneExec.map((s) => {
+            const room = s.loss_limit + s.today_pnl;
+            return (
+              <span key={s.strategy} class="exec-chip">
+                <strong>{s.strategy}</strong>
+                <span class={s.halted ? "bad" : s.mode === "live" ? "warn" : "ok"}>
+                  {s.halted ? "HALTED" : s.mode.toUpperCase()}
+                </span>
+                <span>
+                  pnl {fmtSigned(s.today_pnl)} / limit {fmtNum(s.loss_limit, 0)}
+                </span>
+                <span class={room < 0 ? "bad" : "muted"}>room {fmtNum(room, 2)}</span>
+              </span>
+            );
+          })
+        )}
+        <span class="exec-chip">
+          <button
+            type="button"
+            class={tapeFilter.value === "ALL" ? "active" : ""}
+            onClick={() => {
+              tapeFilter.value = "ALL";
+            }}
+          >
+            ALL
+          </button>
+          <button
+            type="button"
+            class={tapeFilter.value === "EXEC" ? "active" : ""}
+            onClick={() => {
+              tapeFilter.value = "EXEC";
+            }}
+          >
+            EXEC
+          </button>
+        </span>
+      </div>
+
       <div class="main">
         {lane.value === "PRED" ? (
           <>
@@ -244,6 +300,40 @@ export function Board() {
               </ul>
             </aside>
             <section class="tape">
+              {tapeFilter.value === "EXEC" ? (
+                <>
+                  <div class="tape-head">
+                    <span>EXEC ORDER</span>
+                    <span class="num">SIDE</span>
+                    <span class="num">STATUS</span>
+                    <span class="num">MODE</span>
+                    <span class="num">QTY</span>
+                    <span class="num">PX</span>
+                  </div>
+                  {execOrders.length === 0 ? (
+                    <div class="placeholder">NO_EXEC — wait for fathom-exec paper ticks</div>
+                  ) : (
+                    execOrders.map((o) => (
+                      <div key={String(o.id)} class="row">
+                        <span class="q">
+                          {String(o.strategy)} · {String(o.symbol_or_market)}
+                          {o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}
+                        </span>
+                        <span class="num">{String(o.side)}</span>
+                        <span
+                          class={`num ${o.status === "filled" ? "ok" : o.status === "rejected" ? "bad" : ""}`}
+                        >
+                          {String(o.status)}
+                        </span>
+                        <span class="num">{String(o.mode)}</span>
+                        <span class="num">{fmtNum(Number(o.qty), 4)}</span>
+                        <span class="num">{fmtNum(Number(o.limit_price), 4)}</span>
+                      </div>
+                    ))
+                  )}
+                </>
+              ) : (
+                <>
               <div class="tape-head">
                 <span>QUESTION</span>
                 <span class="num">M</span>
@@ -290,6 +380,8 @@ export function Board() {
                     </div>
                   );
                 })
+              )}
+                </>
               )}
             </section>
             <aside class="inspector">
@@ -388,33 +480,69 @@ export function Board() {
 
         {lane.value === "CRYPTO" ? (
           <section class="tape" style={{ gridColumn: "1 / -1" }}>
-            <div class="tape-head">
-              <span>SYMBOL</span>
-              <span class="num">LAST</span>
-              <span class="num">POS</span>
-              <span class="num">AVG</span>
-              <span class="num">EQ</span>
-              <span class="num">WS</span>
-            </div>
-            {(crypto.value?.symbols ?? ["BTCUSDT", "ETHUSDT"]).map((sym) => {
-              const q = cryptoQuotes.value[sym];
-              const pos = (crypto.value?.positions ?? []).find((p) => p.symbol === sym);
-              const flashing = Boolean(q && q.flashUntil > Date.now());
-              return (
-                <div key={sym} class={`row ${flashing ? "flash-up" : ""}`}>
-                  <span class="q">{sym}</span>
-                  <span class="num">{fmtNum(q?.last ?? q?.mid, 2)}</span>
-                  <span class="num">{pos ? fmtNum(Number(pos.qty), 6) : "—"}</span>
-                  <span class="num">{pos ? fmtNum(Number(pos.avg_price), 2) : "—"}</span>
-                  <span class="num">{fmtNum(crypto.value?.equity_usd, 2)}</span>
-                  <span class={`num ${connClass(binanceConn.value)}`}>{binanceConn.value}</span>
+            {tapeFilter.value === "EXEC" ? (
+              <>
+                <div class="tape-head">
+                  <span>EXEC ORDER</span>
+                  <span class="num">SIDE</span>
+                  <span class="num">STATUS</span>
+                  <span class="num">MODE</span>
+                  <span class="num">QTY</span>
+                  <span class="num">PX</span>
                 </div>
-              );
-            })}
-            <div class="placeholder" style={{ textAlign: "left", padding: "0.75rem" }}>
-              Paper fills: {(crypto.value?.fills ?? []).length} · equity $
-              {fmtNum(crypto.value?.equity_usd, 2)}
-            </div>
+                {execOrders.length === 0 ? (
+                  <div class="placeholder">NO_EXEC — wait for fathom-exec</div>
+                ) : (
+                  execOrders.map((o) => (
+                    <div key={String(o.id)} class="row">
+                      <span class="q">
+                        {String(o.strategy)} · {String(o.symbol_or_market)}
+                        {o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}
+                      </span>
+                      <span class="num">{String(o.side)}</span>
+                      <span
+                        class={`num ${o.status === "filled" ? "ok" : o.status === "rejected" ? "bad" : ""}`}
+                      >
+                        {String(o.status)}
+                      </span>
+                      <span class="num">{String(o.mode)}</span>
+                      <span class="num">{fmtNum(Number(o.qty), 6)}</span>
+                      <span class="num">{fmtNum(Number(o.limit_price), 2)}</span>
+                    </div>
+                  ))
+                )}
+              </>
+            ) : (
+              <>
+                <div class="tape-head">
+                  <span>SYMBOL</span>
+                  <span class="num">LAST</span>
+                  <span class="num">POS</span>
+                  <span class="num">AVG</span>
+                  <span class="num">EQ</span>
+                  <span class="num">WS</span>
+                </div>
+                {(crypto.value?.symbols ?? ["BTCUSDT", "ETHUSDT"]).map((sym) => {
+                  const q = cryptoQuotes.value[sym];
+                  const pos = (crypto.value?.positions ?? []).find((p) => p.symbol === sym);
+                  const flashing = Boolean(q && q.flashUntil > Date.now());
+                  return (
+                    <div key={sym} class={`row ${flashing ? "flash-up" : ""}`}>
+                      <span class="q">{sym}</span>
+                      <span class="num">{fmtNum(q?.last ?? q?.mid, 2)}</span>
+                      <span class="num">{pos ? fmtNum(Number(pos.qty), 6) : "—"}</span>
+                      <span class="num">{pos ? fmtNum(Number(pos.avg_price), 2) : "—"}</span>
+                      <span class="num">{fmtNum(crypto.value?.equity_usd, 2)}</span>
+                      <span class={`num ${connClass(binanceConn.value)}`}>{binanceConn.value}</span>
+                    </div>
+                  );
+                })}
+                <div class="placeholder" style={{ textAlign: "left", padding: "0.75rem" }}>
+                  Paper fills: {(crypto.value?.fills ?? []).length} · equity $
+                  {fmtNum(crypto.value?.equity_usd, 2)}
+                </div>
+              </>
+            )}
           </section>
         ) : null}
 

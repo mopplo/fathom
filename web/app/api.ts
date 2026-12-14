@@ -58,6 +58,23 @@ export type StatusResponse = {
   error: string | null;
 };
 
+export type ExecLaneStatus = {
+  strategy: string;
+  mode: string;
+  halted: boolean;
+  today_pnl: number;
+  loss_limit: number;
+};
+
+export type ExecResponse = {
+  generated_at: string;
+  controls: Array<Record<string, unknown>>;
+  positions: Array<Record<string, unknown>>;
+  orders: Array<Record<string, unknown>>;
+  today_pnl_by_strategy: Record<string, number>;
+  by_lane: Record<string, ExecLaneStatus[]>;
+};
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${path} ${res.status}`);
@@ -68,6 +85,7 @@ export const api = {
   board: () => getJson<BoardResponse>("/api/board"),
   crypto: () => getJson<CryptoResponse>("/api/crypto"),
   status: () => getJson<StatusResponse>("/api/status"),
+  exec: () => getJson<ExecResponse>("/api/exec"),
   journal: () => getJson<{ decisions: unknown[]; trades: unknown[] }>("/api/journal"),
   calibration: () =>
     getJson<{
@@ -86,6 +104,21 @@ export const api = {
         "x-fathom-token": token,
       },
       body: JSON.stringify({ action }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    return res.json();
+  },
+  async controls(
+    payload: { action: string; strategy?: string; mode?: string },
+    token: string,
+  ) {
+    const res = await fetch("/api/controls", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-fathom-token": token,
+      },
+      body: JSON.stringify(payload),
     });
     if (!res.ok) throw new Error(await res.text());
     return res.json();

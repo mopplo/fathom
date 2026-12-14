@@ -12,6 +12,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         env_ignore_empty=True,
+        populate_by_name=True,
     )
 
     database_url: str = Field(
@@ -77,6 +78,20 @@ class Settings(BaseSettings):
     paper_ma_slow: int = Field(default=50, alias="PAPER_MA_SLOW")
     paper_symbols: str = Field(default="BTCUSDT,ETHUSDT", alias="PAPER_SYMBOLS")
     paper_notional_usd: float = Field(default=50.0, alias="PAPER_NOTIONAL_USD")
+
+    pred_edge_min: float = Field(default=0.08, alias="PRED_EDGE_MIN")
+    pred_edge_min_hours: float = Field(default=24.0, alias="PRED_EDGE_MIN_HOURS")
+    pred_edge_max_notional_usd: float = Field(default=25.0, alias="PRED_EDGE_MAX_NOTIONAL_USD")
+
+    exec_live_enabled: bool = Field(default=False, alias="EXEC_LIVE_ENABLED")
+    exec_live_min_paper_days: int = Field(default=14, alias="EXEC_LIVE_MIN_PAPER_DAYS")
+    exec_live_min_closed_trades: int = Field(default=20, alias="EXEC_LIVE_MIN_CLOSED_TRADES")
+    exec_live_max_order_usd: float = Field(default=10.0, alias="EXEC_LIVE_MAX_ORDER_USD")
+    exec_live_tick_seconds: int = Field(default=60, alias="EXEC_LIVE_TICK_SECONDS")
+
+    binance_api_key: str = Field(default="", alias="BINANCE_API_KEY")
+    binance_api_secret: str = Field(default="", alias="BINANCE_API_SECRET")
+    binance_testnet: bool = Field(default=True, alias="BINANCE_TESTNET")
 
     @property
     def blacklist_categories(self) -> set[str]:

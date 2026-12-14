@@ -1,0 +1,25 @@
+name: exec_paper
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  paper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Run paper execution (cex_ma + pred_edge)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CEX_KLINES_BASE: ${{ vars.CEX_KLINES_BASE || 'https://api.binance.com' }}
+          PAPER_NOTIONAL_USD: ${{ vars.PAPER_NOTIONAL_USD || '50' }}
+          PRED_EDGE_MIN: ${{ vars.PRED_EDGE_MIN || '0.08' }}
+          BANKROLL_USD: ${{ vars.BANKROLL_USD || '500' }}
+        run: |
+          uv sync
+          uv run fathom-exec --mode paper --strategies cex_ma,pred_edge

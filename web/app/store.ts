@@ -1,10 +1,11 @@
 import { signal, computed } from "@preact/signals";
-import type { BoardItem, CryptoResponse, StatusResponse } from "./api";
+import type { BoardItem, CryptoResponse, ExecResponse, StatusResponse } from "./api";
 import { liveEdge } from "./lib/edge";
 
 export type Lane = "PRED" | "CRYPTO" | "CHAIN";
 export type ConnState = "LIVE" | "RECONNECTING" | "STALE" | "OFF";
 export type DrawerId = "journal" | "calibration" | "llm" | "fill" | "keys" | null;
+export type TapeFilter = "ALL" | "EXEC";
 
 export type LiveQuote = {
   mid: number | null;
@@ -25,6 +26,8 @@ export const fillToken = signal(localStorage.getItem("fathom_token") || "");
 export const boardItems = signal<BoardItem[]>([]);
 export const crypto = signal<CryptoResponse | null>(null);
 export const status = signal<StatusResponse | null>(null);
+export const execState = signal<ExecResponse | null>(null);
+export const tapeFilter = signal<TapeFilter>("ALL");
 export const loadError = signal<string | null>(null);
 
 export const predQuotes = signal<Record<string, LiveQuote>>({});

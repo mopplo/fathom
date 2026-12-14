@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import { supabase } from "./db";
 import { hoursToEnd, laneForVenue, liveEdge, parseClobTokenIds } from "./board";
-import { parseCallbackData, verifyTelegramSecret } from "./telegram";
+import { parseCallbackData, parseExecTextCommand, verifyTelegramSecret } from "./telegram";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -165,14 +165,44 @@ app.get("/api/board", async (c) => {
 
 app.get("/api/crypto", async (c) => {
   const db = supabase(c.env);
-  const [{ data: positions }, { data: fills }] = await Promise.all([
-    db.from("paper_positions").select("*"),
-    db.from("paper_fills").select("*").order("created_at", { ascending: false }).limit(50),
-  ]);
+  const [{ data: execPositions }, { data: paperPositions }, { data: fills }, { data: execFills }] =
+    await Promise.all([
+      db.from("exec_positions").select("*").eq("lane", "CRYPTO"),
+      db.from("paper_positions").select("*"),
+      db.from("paper_fills").select("*").order("created_at", { ascending: false }).limit(50),
+      db
+        .from("exec_fills")
+        .select("*, exec_orders!inner(side,symbol_or_market,lane,strategy,mode)")
+        .order("created_at", { ascending: false })
+        .limit(50),
+    ]);
+  const positions =
+    (execPositions ?? []).length > 0
+      ? (execPositions ?? []).map((p) => ({
+          symbol: p.symbol_or_market,
+          side: p.side,
+          qty: p.qty,
+          avg_price: p.avg_price,
+          strategy: p.strategy,
+          mode: p.mode,
+          realized_pnl_usd: p.realized_pnl_usd,
+        }))
+      : (paperPositions ?? []);
   let equity = 0;
-  for (const f of fills ?? []) {
+  const fillRows = (fills ?? []).length
+    ? fills ?? []
+    : (execFills ?? []).map((f) => {
+        const o = f.exec_orders as { side?: string } | null;
+        return {
+          side: o?.side ?? "buy",
+          price: f.price,
+          qty: f.qty,
+          fee_usd: f.fee_usd,
+        };
+      });
+  for (const f of fillRows) {
     const signed = f.side === "sell" ? 1 : -1;
-    equity += signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd);
+    equity += signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
   }
   const symbols = ["BTCUSDT", "ETHUSDT"];
   return c.json({
@@ -180,10 +210,120 @@ app.get("/api/crypto", async (c) => {
     symbols,
     streams: symbols.map((s) => `${s.toLowerCase()}@trade`),
     equity_usd: equity,
-    positions: positions ?? [],
-    fills: fills ?? [],
+    positions,
+    fills: fillRows,
     generated_at: new Date().toISOString(),
   });
+});
+
+app.get("/api/exec", async (c) => {
+  const db = supabase(c.env);
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const [{ data: controls }, { data: positions }, { data: orders }, { data: fills }] =
+    await Promise.all([
+      db.from("exec_controls").select("*").order("strategy"),
+      db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
+      db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(50),
+      db
+        .from("exec_fills")
+        .select("id,order_id,price,qty,fee_usd,mode,created_at")
+        .gte("created_at", todayStart.toISOString())
+        .limit(200),
+    ]);
+
+  const orderById = new Map((orders ?? []).map((o) => [o.id, o]));
+  const pnlByStrategy: Record<string, number> = {};
+  for (const f of fills ?? []) {
+    const o = orderById.get(f.order_id);
+    if (!o) continue;
+    const signed = o.side === "sell" ? 1 : -1;
+    const pnl = signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
+    pnlByStrategy[o.strategy] = (pnlByStrategy[o.strategy] ?? 0) + pnl;
+  }
+
+  const byLane: Record<string, { mode: string; halted: boolean; today_pnl: number; loss_limit: number; strategy: string }[]> =
+    { PRED: [], CRYPTO: [], CHAIN: [] };
+  for (const ctrl of controls ?? []) {
+    const lane = String(ctrl.lane || "CRYPTO");
+    const entry = {
+      strategy: String(ctrl.strategy),
+      mode: String(ctrl.mode),
+      halted: Boolean(ctrl.halted),
+      today_pnl: pnlByStrategy[ctrl.strategy] ?? 0,
+      loss_limit: Number(ctrl.daily_loss_limit_usd),
+    };
+    if (lane in byLane) byLane[lane].push(entry);
+    else byLane.CRYPTO.push(entry);
+  }
+
+  return c.json({
+    generated_at: new Date().toISOString(),
+    controls: controls ?? [],
+    positions: positions ?? [],
+    orders: orders ?? [],
+    today_pnl_by_strategy: pnlByStrategy,
+    by_lane: byLane,
+  });
+});
+
+app.post("/api/controls", async (c) => {
+  if (!requireFillToken(c)) return c.json({ error: "Unauthorized" }, 401);
+  const body = await c.req
+    .json<{
+      action?: string;
+      strategy?: string;
+      mode?: string;
+    }>()
+    .catch(() => ({} as { action?: string; strategy?: string; mode?: string }));
+  const action = body.action;
+  const db = supabase(c.env);
+
+  if (action === "kill") {
+    const { error } = await db
+      .from("exec_controls")
+      .update({ halted: true, halt_reason: "kill", updated_at: new Date().toISOString() })
+      .neq("strategy", "");
+    if (error) return c.json({ error: error.message }, 500);
+    return c.json({ ok: true, action: "kill" });
+  }
+
+  if (!body.strategy) return c.json({ error: "strategy required" }, 400);
+
+  if (action === "pause") {
+    const { error } = await db
+      .from("exec_controls")
+      .update({
+        halted: true,
+        halt_reason: "pause",
+        updated_at: new Date().toISOString(),
+      })
+      .eq("strategy", body.strategy);
+    if (error) return c.json({ error: error.message }, 500);
+    return c.json({ ok: true, action: "pause", strategy: body.strategy });
+  }
+
+  if (action === "resume") {
+    const { error } = await db
+      .from("exec_controls")
+      .update({ halted: false, halt_reason: "", updated_at: new Date().toISOString() })
+      .eq("strategy", body.strategy);
+    if (error) return c.json({ error: error.message }, 500);
+    return c.json({ ok: true, action: "resume", strategy: body.strategy });
+  }
+
+  if (action === "mode") {
+    const mode = body.mode === "off" || body.mode === "paper" ? body.mode : null;
+    if (!mode) return c.json({ error: "mode must be off|paper (live via CLI only)" }, 400);
+    const { error } = await db
+      .from("exec_controls")
+      .update({ mode, updated_at: new Date().toISOString() })
+      .eq("strategy", body.strategy);
+    if (error) return c.json({ error: error.message }, 500);
+    return c.json({ ok: true, action: "mode", strategy: body.strategy, mode });
+  }
+
+  return c.json({ error: "unknown action" }, 400);
 });
 
 app.get("/api/status", async (c) => {
@@ -293,6 +433,15 @@ app.post("/fills", async (c) => {
   return c.json({ ok: true });
 });
 
+async function telegramReply(env: Env, chatId: number, text: string) {
+  if (!env.TELEGRAM_BOT_TOKEN) return;
+  await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML" }),
+  });
+}
+
 app.post("/telegram/webhook", async (c) => {
   const header = c.req.header("X-Telegram-Bot-Api-Secret-Token");
   if (!verifyTelegramSecret(header, c.env.TELEGRAM_WEBHOOK_SECRET)) {
@@ -300,12 +449,57 @@ app.post("/telegram/webhook", async (c) => {
   }
   const update = await c.req.json<{
     callback_query?: { id: string; data?: string; message?: { chat: { id: number }; message_id: number } };
+    message?: { text?: string; chat: { id: number } };
   }>();
+
+  const db = supabase(c.env);
+
+  const textCmd = parseExecTextCommand(update.message?.text);
+  if (textCmd && update.message) {
+    const chatId = update.message.chat.id;
+    if (textCmd.type === "status") {
+      const { data: controls } = await db.from("exec_controls").select("*");
+      const lines = (controls ?? []).map(
+        (r) =>
+          `${r.strategy} lane=${r.lane} mode=${r.mode} halted=${r.halted}${r.halt_reason ? `(${r.halt_reason})` : ""}`,
+      );
+      await telegramReply(c.env, chatId, lines.length ? lines.join("\n") : "no exec_controls");
+      return c.json({ ok: true });
+    }
+    if (textCmd.type === "kill") {
+      await db
+        .from("exec_controls")
+        .update({ halted: true, halt_reason: "kill", updated_at: new Date().toISOString() })
+        .neq("strategy", "");
+      await telegramReply(c.env, chatId, "KILL: all strategies halted");
+      return c.json({ ok: true });
+    }
+    if (textCmd.type === "pause") {
+      await db
+        .from("exec_controls")
+        .update({
+          halted: true,
+          halt_reason: "pause",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("strategy", textCmd.strategy);
+      await telegramReply(c.env, chatId, `paused ${textCmd.strategy}`);
+      return c.json({ ok: true });
+    }
+    if (textCmd.type === "resume") {
+      await db
+        .from("exec_controls")
+        .update({ halted: false, halt_reason: "", updated_at: new Date().toISOString() })
+        .eq("strategy", textCmd.strategy);
+      await telegramReply(c.env, chatId, `resumed ${textCmd.strategy}`);
+      return c.json({ ok: true });
+    }
+  }
+
   const cb = update.callback_query;
   if (!cb?.data) return c.json({ ok: true });
   const parsed = parseCallbackData(cb.data);
   if (!parsed) return c.json({ ok: true });
-  const db = supabase(c.env);
   await db
     .from("decisions")
     .update({ action: parsed.action, source: "telegram", updated_at: new Date().toISOString() })

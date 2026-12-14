@@ -1,0 +1,144 @@
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+import time
+
+from fathom.core.config import get_settings
+from fathom.db import repos
+from fathom.db.connection import connection
+from fathom.exec.adapters.binance_live import BinanceLiveAdapter
+from fathom.exec.engine import ExecutionEngine
+from fathom.exec.live_gate import check_live_gate
+from fathom.exec.reconcile import reconcile_live_crypto
+from fathom.exec.strategies import strategy_control_name
+
+logger = logging.getLogger("fathom.exec_job")
+
+
+def _parse_strategies(raw: str) -> list[str]:
+    return [s.strip() for s in raw.split(",") if s.strip()]
+
+
+def run_once(
+    *,
+    strategies: list[str],
+    mode: str,
+    live: bool,
+) -> int:
+    settings = get_settings()
+    detail: dict = {"strategies": {}, "mode": "live" if live else mode}
+    live_adapter: BinanceLiveAdapter | None = None
+
+    try:
+        with connection(settings) as conn:
+            job_name = "exec_live" if live else "exec_paper"
+            job_id = repos.start_job_run(conn, job_name)
+            conn.commit()
+            try:
+                if live:
+                    live_adapter = BinanceLiveAdapter(settings)
+                engine = ExecutionEngine(conn, settings, live=live_adapter)
+                force_mode = "live" if live else ("paper" if mode == "paper" else None)
+
+                for alias in strategies:
+                    control = strategy_control_name(alias)
+                    ctrl = repos.get_exec_controls(conn, control)
+                    if ctrl is None:
+                        lane = "CRYPTO" if "cex" in control else "PRED"
+                        repos.upsert_exec_controls(conn, strategy=control, lane=lane)
+                        ctrl = repos.get_exec_controls(conn, control)
+                    assert ctrl is not None
+
+                    if live:
+                        gate = check_live_gate(
+                            conn,
+                            strategy=control,
+                            settings=settings,
+                            db_mode=str(ctrl["mode"]),
+                        )
+                        if not gate.allow:
+                            logger.error("live gate blocked %s: %s", control, gate.reason)
+                            detail["strategies"][alias] = {
+                                "error": f"live_gate:{gate.reason}"
+                            }
+                            continue
+                        if live_adapter is not None:
+                            rec = reconcile_live_crypto(
+                                conn, strategy=control, adapter=live_adapter
+                            )
+                            if not rec.ok:
+                                detail["strategies"][alias] = {
+                                    "error": f"reconcile:{rec.reason}"
+                                }
+                                continue
+                        if ctrl["halted"]:
+                            if live_adapter is not None:
+                                live_adapter.cancel_all()
+                            detail["strategies"][alias] = {"skipped": "halted"}
+                            continue
+
+                    result = engine.run_strategy(
+                        alias, force_mode=force_mode  # type: ignore[arg-type]
+                    )
+                    detail["strategies"][alias] = result
+
+                repos.finish_job_run(conn, job_id, status="ok", detail=detail)
+                conn.commit()
+                logger.info("exec done: %s", detail)
+                return 0
+            except Exception as exc:
+                repos.finish_job_run(conn, job_id, status="error", detail=detail, error=str(exc))
+                conn.commit()
+                logger.exception("exec failed")
+                return 1
+    finally:
+        if live_adapter is not None:
+            live_adapter.close()
+
+
+def main(argv: list[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    parser = argparse.ArgumentParser(prog="fathom-exec")
+    parser.add_argument(
+        "--mode",
+        choices=["paper", "off"],
+        default="paper",
+        help="Forced mode for non-live runs (default paper)",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Run in live mode (requires EXEC_LIVE_ENABLED + DB mode=live + paper gate)",
+    )
+    parser.add_argument(
+        "--strategies",
+        default="cex_ma,pred_edge",
+        help="Comma-separated strategy aliases",
+    )
+    parser.add_argument(
+        "--loop",
+        action="store_true",
+        help="Loop forever (live runner); uses EXEC_LIVE_TICK_SECONDS",
+    )
+    args = parser.parse_args(argv)
+    strategies = _parse_strategies(args.strategies)
+    settings = get_settings()
+
+    if args.live and not settings.exec_live_enabled:
+        logger.error("EXEC_LIVE_ENABLED is not set; refusing to start live runner")
+        sys.exit(2)
+
+    if args.loop:
+        while True:
+            code = run_once(strategies=strategies, mode=args.mode, live=args.live)
+            if code not in (0, 1):
+                sys.exit(code)
+            time.sleep(max(5, settings.exec_live_tick_seconds))
+    else:
+        sys.exit(run_once(strategies=strategies, mode=args.mode, live=args.live))
+
+
+if __name__ == "__main__":
+    main()

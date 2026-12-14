@@ -1,0 +1,81 @@
+from fathom.core.config import Settings
+from fathom.exec.strategies.pred_edge import collect_pred_edge_signals
+
+
+class _FakeConn:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def execute(self, *_a, **_k):
+        class R:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def fetchall(self):
+                return self._rows
+
+        return R(self.rows)
+
+
+def test_pred_edge_emits_when_threshold_met():
+    settings = Settings.model_validate(
+        {
+            "PRED_EDGE_MIN": 0.08,
+            "PRED_EDGE_MIN_HOURS": 24,
+            "PRED_EDGE_MAX_NOTIONAL_USD": 25,
+            "BANKROLL_USD": 500,
+            "MAX_SPREAD": 0.08,
+            "MIN_LIQUIDITY": 2000,
+        }
+    )
+    rows = [
+        {
+            "forecast_id": 1,
+            "venue": "polymarket",
+            "market_id": "m1",
+            "p": 0.7,
+            "m": 0.5,
+            "liquidity": 5000,
+            "spread": 0.02,
+            "hours_to_end": 48,
+            "question": "Will X?",
+        }
+    ]
+    signals = collect_pred_edge_signals(
+        settings=settings, conn=_FakeConn(rows), open_markets=set()
+    )
+    assert len(signals) == 1
+    assert signals[0].side == "buy"
+    assert signals[0].symbol_or_market == "m1"
+
+
+def test_pred_edge_skips_open_and_low_edge():
+    settings = Settings.model_validate({"PRED_EDGE_MIN": 0.08, "PRED_EDGE_MIN_HOURS": 24})
+    rows = [
+        {
+            "forecast_id": 1,
+            "venue": "polymarket",
+            "market_id": "open1",
+            "p": 0.9,
+            "m": 0.5,
+            "liquidity": 5000,
+            "spread": 0.02,
+            "hours_to_end": 48,
+            "question": "q",
+        },
+        {
+            "forecast_id": 2,
+            "venue": "polymarket",
+            "market_id": "low",
+            "p": 0.55,
+            "m": 0.5,
+            "liquidity": 5000,
+            "spread": 0.02,
+            "hours_to_end": 48,
+            "question": "q2",
+        },
+    ]
+    signals = collect_pred_edge_signals(
+        settings=settings, conn=_FakeConn(rows), open_markets={"open1"}
+    )
+    assert signals == []

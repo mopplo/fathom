@@ -35,6 +35,9 @@ def run() -> int:
                     outcome_yes = res.outcome == "yes"
                     brier_ai = brier_score(float(row["p"]), outcome_yes)
                     brier_m = brier_score(float(row["m"]), outcome_yes)
+                    settled_pos = repos.settle_pred_exec_positions(
+                        conn, market_id=row["market_id"], outcome_yes=outcome_yes
+                    )
                     repos.insert_outcome(
                         conn,
                         forecast_id=int(row["id"]),
@@ -48,6 +51,9 @@ def run() -> int:
                         strategy_version=row["strategy_version"],
                     )
                     detail["settled"] += 1
+                    detail["exec_positions_settled"] = (
+                        detail.get("exec_positions_settled", 0) + settled_pos
+                    )
                 repos.finish_job_run(conn, job_id, status="ok", detail=detail)
                 conn.commit()
                 logger.info("settle done: %s", detail)
