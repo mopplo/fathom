@@ -33,6 +33,9 @@ class Settings(BaseSettings):
         alias="CEX_KLINES_BASE",
     )
 
+    # LLM provider (OpenCode Go or OpenAI-compatible e.g. OpenRouter).
+    # Put OpenRouter key in OPENCODE_API_KEY; set OPENCODE_GO_BASE to
+    # https://openrouter.ai/api/v1 and OPENCODE_CHAT_MODEL to a free model.
     opencode_api_key: str = Field(default="", alias="OPENCODE_API_KEY")
     opencode_go_base: str = Field(
         default="https://opencode.ai/inference/go",
@@ -43,6 +46,10 @@ class Settings(BaseSettings):
     llm_daily_budget_usd: float = Field(default=2.0, alias="LLM_DAILY_BUDGET_USD")
     llm_max_estimates_per_run: int = Field(default=5, alias="LLM_MAX_ESTIMATES_PER_RUN")
     llm_user_agent: str = Field(default="fathom-research/0.1", alias="LLM_USER_AGENT")
+    # Skip OpenCode systemone triage (always estimate). Auto-on for OpenRouter.
+    llm_skip_triage: bool = Field(default=False, alias="LLM_SKIP_TRIAGE")
+    llm_http_referer: str = Field(default="https://fathom.mopplo.com", alias="LLM_HTTP_REFERER")
+    llm_app_title: str = Field(default="Fathom", alias="LLM_APP_TITLE")
 
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
     telegram_chat_id: str = Field(default="", alias="TELEGRAM_CHAT_ID")

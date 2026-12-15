@@ -122,7 +122,11 @@ Fly Free plan needs a **card** for always-on (~$5/mo credit); without it Machine
 ## Production checklist
 
 1. Supabase: apply all migrations (init + grants + exec + chain + `20261216000000_exec_fixes` + `20261216010000_scan_fixes`).
-2. GitHub secrets: `DATABASE_URL` (Session pooler), `OPENCODE_API_KEY`, Telegram vars.
+2. GitHub secrets: `DATABASE_URL` (Session pooler), `OPENCODE_API_KEY` (OpenRouter or OpenCode key), Telegram vars.
+   - OpenRouter free models (default in `scan.yml`): repo **Variables**
+     `OPENCODE_GO_BASE=https://openrouter.ai/api/v1`,
+     `OPENCODE_CHAT_MODEL=openrouter/free` (or any `:free` model id),
+     `LLM_SKIP_TRIAGE=1`.
 3. Enable workflows: `scan.yml`, `exec_paper.yml`, `settle.yml` (`cex_paper.yml` remains as legacy alias).
 4. Deploy Worker; Cloudflare Access on panel; webhook secret on `/telegram/webhook`.
 5. Do **not** put Binance keys in GitHub Actions.
