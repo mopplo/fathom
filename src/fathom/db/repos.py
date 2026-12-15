@@ -274,8 +274,10 @@ def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
     row = conn.execute(
         """
         WITH deleted AS (
-          DELETE FROM market_snapshots
-          WHERE captured_at < NOW() - (%s || ' days')::interval
+          DELETE FROM market_snapshots s
+          WHERE s.captured_at < NOW() - (%s || ' days')::interval
+            AND NOT EXISTS (SELECT 1 FROM candidates c WHERE c.snapshot_id = s.id)
+            AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.snapshot_id = s.id)
           RETURNING 1
         )
         SELECT COUNT(*) AS n FROM deleted
@@ -284,6 +286,67 @@ def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
     ).fetchone()
     assert row is not None
     return int(row["n"])
+
+
+def has_recent_forecast(
+    conn: psycopg.Connection, venue: str, market_id: str, hours: float
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM forecasts
+        WHERE venue = %s AND market_id = %s
+          AND created_at > NOW() - make_interval(secs => %s)
+        LIMIT 1
+        """,
+        (venue, market_id, hours * 3600.0),
+    ).fetchone()
+    return row is not None
+
+
+def list_unsettled_trade_markets(conn: psycopg.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT DISTINCT venue, market_id
+        FROM trades
+        WHERE settled = FALSE
+        ORDER BY venue, market_id
+        """
+    ).fetchall()
+    return list(rows)
+
+
+def settle_trades(
+    conn: psycopg.Connection, *, venue: str, market_id: str, outcome: str
+) -> int:
+    from fathom.settle.metrics import trade_pnl
+
+    rows = conn.execute(
+        """
+        SELECT id, side, price, qty, fee_usd
+        FROM trades
+        WHERE venue = %s AND market_id = %s AND settled = FALSE
+        """,
+        (venue, market_id),
+    ).fetchall()
+    n = 0
+    for row in rows:
+        pnl = trade_pnl(
+            str(row["side"]),
+            float(row["price"]),
+            float(row["qty"]),
+            float(row["fee_usd"] or 0),
+            outcome,
+        )
+        conn.execute(
+            """
+            UPDATE trades
+            SET settled = TRUE, pnl_usd = %s, settled_at = NOW()
+            WHERE id = %s
+            """,
+            (pnl, row["id"]),
+        )
+        n += 1
+    return n
 
 
 def list_unsettled_forecasts(conn: psycopg.Connection) -> list[dict[str, Any]]:
@@ -701,12 +764,15 @@ def insert_exec_fill(
     slippage_usd: float,
     mode: str,
     venue_fill_id: str | None = None,
+    realized_pnl_usd: float | None = None,
 ) -> int:
     row = conn.execute(
         """
-        INSERT INTO exec_fills (order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id)
-        VALUES (%(order_id)s, %(price)s, %(qty)s, %(fee_usd)s, %(slippage_usd)s, %(mode)s,
-                %(venue_fill_id)s)
+        INSERT INTO exec_fills
+          (order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id, realized_pnl_usd)
+        VALUES
+          (%(order_id)s, %(price)s, %(qty)s, %(fee_usd)s, %(slippage_usd)s, %(mode)s,
+           %(venue_fill_id)s, %(realized_pnl_usd)s)
         RETURNING id
         """,
         {
@@ -717,6 +783,7 @@ def insert_exec_fill(
             "slippage_usd": slippage_usd,
             "mode": mode,
             "venue_fill_id": venue_fill_id,
+            "realized_pnl_usd": realized_pnl_usd,
         },
     ).fetchone()
     assert row is not None
@@ -726,14 +793,12 @@ def insert_exec_fill(
 def today_exec_pnl(conn: psycopg.Connection, strategy: str, mode: str) -> float:
     row = conn.execute(
         """
-        SELECT COALESCE(SUM(
-          CASE WHEN o.side = 'sell' THEN f.price * f.qty - f.fee_usd
-               ELSE -(f.price * f.qty + f.fee_usd) END
-        ), 0) AS pnl
+        SELECT COALESCE(SUM(COALESCE(f.realized_pnl_usd, 0)), 0) AS pnl
         FROM exec_fills f
         JOIN exec_orders o ON o.id = f.order_id
         WHERE o.strategy = %s AND o.mode = %s
           AND f.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+                            AT TIME ZONE 'UTC'
         """,
         (strategy, mode),
     ).fetchone()

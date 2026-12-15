@@ -7,6 +7,19 @@ export function verifyTelegramSecret(
   return headerValue === expected;
 }
 
+/** Allowlist chat IDs for control commands. Empty/missing CSV → deny all. */
+export function isAllowedChat(
+  chatId: number | undefined,
+  allowedCsv: string | undefined,
+): boolean {
+  if (chatId === undefined || !allowedCsv) return false;
+  return allowedCsv
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .includes(String(chatId));
+}
+
 export function parseCallbackData(
   data: string,
 ): { action: "take" | "skip"; decisionId: number } | null {

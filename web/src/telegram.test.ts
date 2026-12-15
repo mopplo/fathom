@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseCallbackData, parseExecTextCommand, verifyTelegramSecret } from "./telegram.ts";
+import {
+  isAllowedChat,
+  parseCallbackData,
+  parseExecTextCommand,
+  verifyTelegramSecret,
+} from "./telegram.ts";
 
 test("verifyTelegramSecret accepts matching secret", () => {
   assert.equal(verifyTelegramSecret("abc", "abc"), true);
@@ -27,4 +32,13 @@ test("parseExecTextCommand", () => {
   });
   assert.equal(parseExecTextCommand("/help"), null);
   assert.equal(parseExecTextCommand(undefined), null);
+});
+
+test("isAllowedChat", () => {
+  assert.equal(isAllowedChat(1, undefined), false);
+  assert.equal(isAllowedChat(undefined, "1,2"), false);
+  assert.equal(isAllowedChat(1, ""), false);
+  assert.equal(isAllowedChat(42, "42"), true);
+  assert.equal(isAllowedChat(42, " 1 , 42 , 99 "), true);
+  assert.equal(isAllowedChat(7, "1,2,3"), false);
 });

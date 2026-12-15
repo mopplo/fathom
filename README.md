@@ -39,6 +39,8 @@ uv sync --extra dev
 uv sync --extra dev --extra live
 uv run ruff check src tests
 uv run pytest -q
+# Integration tests (optional; skipped without this env):
+# FATHOM_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres uv run pytest -q
 ```
 
 Job CLIs (need `DATABASE_URL`):
@@ -73,7 +75,7 @@ npm run deploy
 
 If Cloudflare Git builds this Worker: **Root directory** = `web`, Build = `npm run build`, Deploy = `npx wrangler deploy`.
 
-Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `FILL_FORM_TOKEN`.
+Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALLOWED_CHAT_IDS` (comma-separated; empty denies all bot commands), `FILL_FORM_TOKEN`.
 
 ## Execution modes
 
@@ -83,7 +85,11 @@ Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TEL
 | `live` | Local/VPS `fathom-exec --live --strategies cex_ma --loop` | CRYPTO only |
 | `off` / halt | Board `POST /api/controls` or Telegram `/pause` `/kill` | all |
 
-**Live gate (all required):** `EXEC_LIVE_ENABLED=1`, DB `exec_controls.mode=live`, ≥14 days + ≥20 closed paper trades with positive paper PnL.
+**Halt is reduce-only:** new buys are blocked; strategy sell/flatten signals still run so open positions can exit. Daily loss limit uses realized fill PnL (not cashflow).
+
+**Forecast cooldown:** `FORECAST_COOLDOWN_HOURS` (default 24) skips re-estimating a market that already has a recent forecast.
+
+**Live gate (all required):** `EXEC_LIVE_ENABLED=1`, DB `exec_controls.mode=live`, ≥14 days + ≥20 **closed** paper sells with positive paper PnL.
 
 **Micro-live defaults:** bankroll $100, max order $10 (lower `max_order_usd` in DB before going live), daily loss $5 (auto-halt), max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first.
 
@@ -115,7 +121,7 @@ Fly Free plan needs a **card** for always-on (~$5/mo credit); without it Machine
 
 ## Production checklist
 
-1. Supabase: apply all migrations (init + grants + exec).
+1. Supabase: apply all migrations (init + grants + exec + chain + `20261216000000_exec_fixes` + `20261216010000_scan_fixes`).
 2. GitHub secrets: `DATABASE_URL` (Session pooler), `OPENCODE_API_KEY`, Telegram vars.
 3. Enable workflows: `scan.yml`, `exec_paper.yml`, `settle.yml` (`cex_paper.yml` remains as legacy alias).
 4. Deploy Worker; Cloudflare Access on panel; webhook secret on `/telegram/webhook`.

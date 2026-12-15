@@ -54,6 +54,12 @@ export function Board() {
     mean_brier_ai: number | null;
     mean_brier_market: number | null;
     ai_beats_market: boolean | null;
+    deduped?: {
+      n: number;
+      mean_brier_ai: number | null;
+      mean_brier_market: number | null;
+      ai_beats_market: boolean | null;
+    };
   } | null>(null);
   const [llmRows, setLlmRows] = useState<unknown[]>([]);
   const [cryptoSym, setCryptoSym] = useState("BTCUSDT");
@@ -616,6 +622,32 @@ export function Board() {
                     })}
                   </tbody>
                 </table>
+                <h3>Trades</h3>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>market</th>
+                      <th>side</th>
+                      <th>settled</th>
+                      <th>pnl</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(journal?.trades ?? []).map((t) => {
+                      const row = t as Record<string, unknown>;
+                      return (
+                        <tr key={String(row.id)}>
+                          <td>{String(row.market_id)}</td>
+                          <td>{String(row.side)}</td>
+                          <td>{row.settled ? "yes" : "no"}</td>
+                          <td>
+                            {row.pnl_usd == null ? "—" : fmtNum(Number(row.pnl_usd), 2)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </>
             ) : null}
             {drawer.value === "calibration" ? (
@@ -628,6 +660,12 @@ export function Board() {
                   <span>{fmtNum(calibration?.mean_brier_ai, 4)}</span>
                   <span>brier_mkt</span>
                   <span>{fmtNum(calibration?.mean_brier_market, 4)}</span>
+                  <span>n_deduped</span>
+                  <span>{calibration?.deduped?.n ?? 0}</span>
+                  <span>brier_ai_deduped</span>
+                  <span>{fmtNum(calibration?.deduped?.mean_brier_ai ?? null, 4)}</span>
+                  <span>brier_mkt_deduped</span>
+                  <span>{fmtNum(calibration?.deduped?.mean_brier_market ?? null, 4)}</span>
                 </div>
               </>
             ) : null}

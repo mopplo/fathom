@@ -1,4 +1,4 @@
-from fathom.settle.metrics import brier_score, calibration_bucket
+from fathom.settle.metrics import brier_score, calibration_bucket, trade_pnl
 
 
 def test_brier_perfect():
@@ -12,3 +12,15 @@ def test_brier_wrong():
 
 def test_calibration_bucket():
     assert calibration_bucket(0.42) == "0.4-0.5"
+
+
+def test_trade_pnl_yes_win():
+    assert trade_pnl("yes", 0.4, 10.0, 0.1, "yes") == 5.9
+
+
+def test_trade_pnl_yes_lose():
+    assert trade_pnl("yes", 0.4, 10.0, 0.1, "no") == -4.1
+
+
+def test_trade_pnl_no_win():
+    assert trade_pnl("no", 0.4, 10.0, 0.1, "no") == 5.9

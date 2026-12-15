@@ -77,12 +77,14 @@ def run_once(
                         if ctrl["halted"]:
                             if live_adapter is not None:
                                 live_adapter.cancel_all()
-                            detail["strategies"][alias] = {"skipped": "halted"}
-                            continue
+                            # Continue into run_strategy: RiskGate is reduce-only
+                            # (buys blocked, sells allowed to flatten).
 
                     result = engine.run_strategy(
                         alias, force_mode=force_mode  # type: ignore[arg-type]
                     )
+                    if live and ctrl["halted"]:
+                        result = {**result, "halted_reduce_only": True}
                     detail["strategies"][alias] = result
 
                 repos.finish_job_run(conn, job_id, status="ok", detail=detail)

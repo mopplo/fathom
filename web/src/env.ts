@@ -4,5 +4,6 @@ export type Env = {
   SUPABASE_SERVICE_ROLE_KEY: string;
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
+  TELEGRAM_ALLOWED_CHAT_IDS?: string;
   FILL_FORM_TOKEN?: string;
 };

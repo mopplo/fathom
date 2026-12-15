@@ -2,7 +2,12 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import { supabase } from "./db";
 import { hoursToEnd, laneForVenue, liveEdge, parseClobTokenIds } from "./board";
-import { parseCallbackData, parseExecTextCommand, verifyTelegramSecret } from "./telegram";
+import {
+  isAllowedChat,
+  parseCallbackData,
+  parseExecTextCommand,
+  verifyTelegramSecret,
+} from "./telegram";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -609,16 +614,37 @@ app.get("/api/journal", async (c) => {
 
 app.get("/api/calibration", async (c) => {
   const db = supabase(c.env);
-  const { data } = await db.from("outcomes").select("brier_ai,brier_market,outcome,created_at,market_id");
+  const { data } = await db
+    .from("outcomes")
+    .select("brier_ai,brier_market,outcome,created_at,market_id")
+    .order("created_at", { ascending: true });
   const rows = data ?? [];
   const n = rows.length;
   const avgAi = n ? rows.reduce((s, r) => s + Number(r.brier_ai), 0) / n : null;
   const avgM = n ? rows.reduce((s, r) => s + Number(r.brier_market), 0) / n : null;
+
+  // Deduped: earliest outcome per market_id (reduces repeat-forecast bias).
+  const firstByMarket = new Map<string, (typeof rows)[number]>();
+  for (const r of rows) {
+    const key = String(r.market_id);
+    if (!firstByMarket.has(key)) firstByMarket.set(key, r);
+  }
+  const deduped = [...firstByMarket.values()];
+  const nd = deduped.length;
+  const avgAiD = nd ? deduped.reduce((s, r) => s + Number(r.brier_ai), 0) / nd : null;
+  const avgMD = nd ? deduped.reduce((s, r) => s + Number(r.brier_market), 0) / nd : null;
+
   return c.json({
     n,
     mean_brier_ai: avgAi,
     mean_brier_market: avgM,
     ai_beats_market: avgAi != null && avgM != null ? avgAi < avgM : null,
+    deduped: {
+      n: nd,
+      mean_brier_ai: avgAiD,
+      mean_brier_market: avgMD,
+      ai_beats_market: avgAiD != null && avgMD != null ? avgAiD < avgMD : null,
+    },
     rows,
   });
 });
@@ -704,6 +730,9 @@ app.post("/telegram/webhook", async (c) => {
   const textCmd = parseExecTextCommand(update.message?.text);
   if (textCmd && update.message) {
     const chatId = update.message.chat.id;
+    if (!isAllowedChat(chatId, c.env.TELEGRAM_ALLOWED_CHAT_IDS)) {
+      return c.json({ ok: true });
+    }
     if (textCmd.type === "status") {
       const { data: controls } = await db.from("exec_controls").select("*");
       const lines = (controls ?? []).map(
@@ -745,6 +774,9 @@ app.post("/telegram/webhook", async (c) => {
 
   const cb = update.callback_query;
   if (!cb?.data) return c.json({ ok: true });
+  if (!isAllowedChat(cb.message?.chat.id, c.env.TELEGRAM_ALLOWED_CHAT_IDS)) {
+    return c.json({ ok: true });
+  }
   const parsed = parseCallbackData(cb.data);
   if (!parsed) return c.json({ ok: true });
   await db

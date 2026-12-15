@@ -147,6 +147,12 @@ export const api = {
       mean_brier_ai: number | null;
       mean_brier_market: number | null;
       ai_beats_market: boolean | null;
+      deduped?: {
+        n: number;
+        mean_brier_ai: number | null;
+        mean_brier_market: number | null;
+        ai_beats_market: boolean | null;
+      };
       rows: unknown[];
     }>("/api/calibration"),
   llm: () => getJson<{ rows: unknown[] }>("/api/llm"),

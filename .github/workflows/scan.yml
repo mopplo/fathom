@@ -27,6 +27,7 @@ jobs:
           SCAN_MAX_PAGES: ${{ vars.SCAN_MAX_PAGES || '5' }}
           MIN_LIQUIDITY: ${{ vars.MIN_LIQUIDITY || '2000' }}
           MIN_VOLUME_24H: ${{ vars.MIN_VOLUME_24H || '1000' }}
+          FORECAST_COOLDOWN_HOURS: ${{ vars.FORECAST_COOLDOWN_HOURS || '24' }}
         run: |
           uv sync
           uv run fathom-scan

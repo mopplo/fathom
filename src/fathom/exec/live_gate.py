@@ -40,7 +40,6 @@ def check_live_gate(
     fills = conn.execute(
         """
         SELECT
-          COUNT(*)::int AS n_fills,
           MIN(created_at) AS first_at,
           MAX(created_at) AS last_at
         FROM exec_orders o
@@ -48,7 +47,6 @@ def check_live_gate(
         """,
         (strategy,),
     ).fetchone()
-    n_fills = int(fills["n_fills"]) if fills else 0
     first_at = fills["first_at"] if fills else None
     last_at = fills["last_at"] if fills else None
 
@@ -63,10 +61,10 @@ def check_live_gate(
     ).fetchone()
     closed = int(sells["n"]) if sells else 0
     min_closed = settings.exec_live_min_closed_trades
-    if closed < min_closed and n_fills < min_closed:
+    if closed < min_closed:
         return LiveGateResult(
             False,
-            f"insufficient_paper_trades:{max(closed, n_fills)}<{min_closed}",
+            f"insufficient_closed_trades:{closed}<{min_closed}",
         )
 
     if first_at is None or last_at is None:
@@ -78,15 +76,11 @@ def check_live_gate(
             f"insufficient_paper_days:{span_days:.1f}<{settings.exec_live_min_paper_days}",
         )
 
-    # Realized from closed sells: approximate via fills PnL not stored; use positions realized
+    # Prefer position realized; fall back to per-fill realized_pnl_usd.
     if realized <= 0:
-        # Fallback: compute sell-buy matched rough PnL from fills
         pnl_row = conn.execute(
             """
-            SELECT COALESCE(SUM(
-              CASE WHEN o.side = 'sell' THEN f.price * f.qty - f.fee_usd
-                   ELSE -(f.price * f.qty + f.fee_usd) END
-            ), 0) AS pnl
+            SELECT COALESCE(SUM(COALESCE(f.realized_pnl_usd, 0)), 0) AS pnl
             FROM exec_fills f
             JOIN exec_orders o ON o.id = f.order_id
             WHERE o.strategy = %s AND o.mode = 'paper'

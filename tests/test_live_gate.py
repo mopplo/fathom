@@ -49,10 +49,31 @@ def test_live_gate_insufficient_trades():
     conn = _FakeConn(
         [
             {"closed_hint": 0, "realized": 0},
-            {"n_fills": 2, "first_at": now - timedelta(days=1), "last_at": now},
+            {"first_at": now - timedelta(days=1), "last_at": now},
             {"n": 1},
         ]
     )
     r = check_live_gate(conn, strategy="cex_ma_paper", settings=settings, db_mode="live")
     assert not r.allow
-    assert "insufficient_paper_trades" in r.reason
+    assert "insufficient_closed_trades" in r.reason
+
+
+def test_live_gate_requires_closed_not_just_fills():
+    settings = Settings.model_validate(
+        {
+            "EXEC_LIVE_ENABLED": True,
+            "EXEC_LIVE_MIN_CLOSED_TRADES": 20,
+            "EXEC_LIVE_MIN_PAPER_DAYS": 14,
+        }
+    )
+    now = datetime.now(UTC)
+    conn = _FakeConn(
+        [
+            {"closed_hint": 0, "realized": 10.0},
+            {"first_at": now - timedelta(days=20), "last_at": now},
+            {"n": 3},  # many fills but only 3 closed sells
+        ]
+    )
+    r = check_live_gate(conn, strategy="cex_ma_paper", settings=settings, db_mode="live")
+    assert not r.allow
+    assert r.reason.startswith("insufficient_closed_trades")

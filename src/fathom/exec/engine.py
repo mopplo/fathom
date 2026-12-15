@@ -136,12 +136,14 @@ class ExecutionEngine:
         qty: float,
         price: float,
         fee_usd: float,
-    ) -> None:
+    ) -> float:
+        """Apply fill to position ledger. Returns realized PnL for this fill."""
         pos = repos.get_exec_position(self.conn, strategy, symbol, mode)
         cur_qty = float(pos["qty"]) if pos else 0.0
         avg = float(pos["avg_price"]) if pos else 0.0
         realized = float(pos["realized_pnl_usd"]) if pos else 0.0
         if side == "buy":
+            fill_realized = -fee_usd
             new_qty = cur_qty + qty
             new_avg = ((avg * cur_qty) + price * qty) / new_qty if new_qty else 0.0
             repos.upsert_exec_position(
@@ -153,24 +155,30 @@ class ExecutionEngine:
                 side="long" if new_qty > 0 else "flat",
                 qty=new_qty,
                 avg_price=new_avg,
+                realized_pnl_usd=realized + fill_realized,
             )
-        else:
-            pnl = (price - avg) * qty - fee_usd
-            new_qty = max(0.0, cur_qty - qty)
-            repos.upsert_exec_position(
-                self.conn,
-                strategy=strategy,
-                lane=lane,
-                symbol_or_market=symbol,
-                mode=mode,
-                side="long" if new_qty > 0 else "flat",
-                qty=new_qty,
-                avg_price=avg if new_qty > 0 else avg,
-                realized_pnl_usd=realized + pnl,
-            )
+            return fill_realized
+
+        fill_realized = (price - avg) * qty - fee_usd
+        new_qty = max(0.0, cur_qty - qty)
+        repos.upsert_exec_position(
+            self.conn,
+            strategy=strategy,
+            lane=lane,
+            symbol_or_market=symbol,
+            mode=mode,
+            side="long" if new_qty > 0 else "flat",
+            qty=new_qty,
+            avg_price=avg if new_qty > 0 else avg,
+            realized_pnl_usd=realized + fill_realized,
+        )
+        return fill_realized
 
     def process_signal(self, signal: Signal, *, force_mode: Mode | None = None) -> dict[str, Any]:
         controls = self._ensure_controls(signal.strategy, signal.lane)
+        # DB mode=off always wins; force_mode must not revive a paused strategy.
+        if controls.mode == "off":
+            return {"status": "skipped", "reason": "mode_off"}
         mode: Mode = force_mode or controls.mode  # type: ignore[assignment]
         if mode == "off":
             return {"status": "skipped", "reason": "mode_off"}
@@ -239,6 +247,7 @@ class ExecutionEngine:
             )
             if decision.reason == "daily_loss_limit":
                 repos.halt_exec_strategy(self.conn, signal.strategy, reason="daily_loss_limit")
+            self.conn.commit()
             return {"status": "rejected", "reason": decision.reason, "order_id": order_id}
 
         order_id = repos.insert_exec_order(
@@ -256,6 +265,8 @@ class ExecutionEngine:
             status="pending",
             signal_json={"signal_key": signal.signal_key, **signal.meta},
         )
+        # Persist pending before venue call so a later rollback cannot erase a real fill.
+        self.conn.commit()
 
         if mode == "live":
             if self.live is None:
@@ -268,6 +279,7 @@ class ExecutionEngine:
             repos.update_exec_order_status(
                 self.conn, order_id, status="rejected", reject_reason=result.reject_reason
             )
+            self.conn.commit()
             return {"status": "rejected", "reason": result.reject_reason, "order_id": order_id}
 
         repos.update_exec_order_status(
@@ -277,6 +289,16 @@ class ExecutionEngine:
             venue_order_id=result.venue_order_id,
         )
         if result.status == "filled":
+            fill_realized = self._apply_fill_to_position(
+                strategy=signal.strategy,
+                lane=signal.lane,
+                symbol=signal.symbol_or_market,
+                mode=mode,
+                side=signal.side,
+                qty=result.qty,
+                price=result.price,
+                fee_usd=result.fee_usd,
+            )
             repos.insert_exec_fill(
                 self.conn,
                 order_id=order_id,
@@ -286,16 +308,7 @@ class ExecutionEngine:
                 slippage_usd=result.slippage_usd,
                 mode=mode,
                 venue_fill_id=result.venue_fill_id,
-            )
-            self._apply_fill_to_position(
-                strategy=signal.strategy,
-                lane=signal.lane,
-                symbol=signal.symbol_or_market,
-                mode=mode,
-                side=signal.side,
-                qty=result.qty,
-                price=result.price,
-                fee_usd=result.fee_usd,
+                realized_pnl_usd=fill_realized,
             )
             # Keep legacy paper_* in sync for CRYPTO paper (one release)
             if mode == "paper" and signal.lane == "CRYPTO":
@@ -324,6 +337,7 @@ class ExecutionEngine:
                     strategy_version=self.settings.strategy_version,
                 )
 
+        self.conn.commit()
         return {
             "status": result.status,
             "order_id": order_id,

@@ -60,6 +60,26 @@ def test_reject_halted():
     assert not d.ok and d.reason.startswith("halted:")
 
 
+def test_allow_sell_when_halted():
+    d = check(
+        _intent(side="sell"),
+        controls=_controls(halted=True, halt_reason="kill"),
+        positions=[],
+        today_pnl=0,
+    )
+    assert d.ok
+
+
+def test_allow_sell_when_daily_loss_hit():
+    d = check(
+        _intent(side="sell"),
+        controls=_controls(),
+        positions=[],
+        today_pnl=-5.0,
+    )
+    assert d.ok
+
+
 def test_reject_whitelist():
     d = check(
         _intent(symbol_or_market="SOLUSDT"),

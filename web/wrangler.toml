@@ -15,4 +15,5 @@ run_worker_first = ["/api/*", "/fills", "/telegram/*"]
 # SUPABASE_SERVICE_ROLE_KEY
 # TELEGRAM_BOT_TOKEN
 # TELEGRAM_WEBHOOK_SECRET
+# TELEGRAM_ALLOWED_CHAT_IDS   # comma-separated chat ids; empty = deny all commands
 # FILL_FORM_TOKEN

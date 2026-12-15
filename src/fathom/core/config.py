@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     scan_page_size: int = Field(default=100, alias="SCAN_PAGE_SIZE")
 
     snapshot_retention_days: int = Field(default=7, alias="SNAPSHOT_RETENTION_DAYS")
+    forecast_cooldown_hours: float = Field(default=24.0, alias="FORECAST_COOLDOWN_HOURS")
     strategy_polymarket: str = Field(default="polymarket_prob", alias="STRATEGY_POLYMARKET")
     strategy_cex_paper: str = Field(default="cex_ma_paper", alias="STRATEGY_CEX_PAPER")
     strategy_version: str = Field(default="v0.1.0", alias="STRATEGY_VERSION")

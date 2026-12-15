@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 import sys
+from typing import Any
 
 from fathom.adapters.polymarket import PolymarketAdapter
-from fathom.core.config import get_settings
+from fathom.core.config import Settings, get_settings
 from fathom.db import repos
 from fathom.db.connection import connection
 from fathom.settle.metrics import brier_score
@@ -12,11 +13,12 @@ from fathom.settle.metrics import brier_score
 logger = logging.getLogger("fathom.settle")
 
 
-def run() -> int:
+def run(*, adapter: Any | None = None, settings: Settings | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    settings = get_settings()
-    adapter = PolymarketAdapter(settings)
-    detail: dict = {"settled": 0, "open": 0, "unknown": 0}
+    settings = settings or get_settings()
+    owns_adapter = adapter is None
+    adapter = adapter or PolymarketAdapter(settings)
+    detail: dict = {"settled": 0, "open": 0, "unknown": 0, "trades_settled": 0}
 
     try:
         with connection(settings) as conn:
@@ -54,17 +56,37 @@ def run() -> int:
                     detail["exec_positions_settled"] = (
                         detail.get("exec_positions_settled", 0) + settled_pos
                     )
+
+                for market in repos.list_unsettled_trade_markets(conn):
+                    res = adapter.resolution(str(market["market_id"]))
+                    if res is None or res.outcome == "unknown":
+                        continue
+                    n = repos.settle_trades(
+                        conn,
+                        venue=str(market["venue"]),
+                        market_id=str(market["market_id"]),
+                        outcome=res.outcome,
+                    )
+                    detail["trades_settled"] += n
+
                 repos.finish_job_run(conn, job_id, status="ok", detail=detail)
                 conn.commit()
                 logger.info("settle done: %s", detail)
                 return 0
             except Exception as exc:
-                repos.finish_job_run(conn, job_id, status="error", detail=detail, error=str(exc))
-                conn.commit()
                 logger.exception("settle failed")
+                try:
+                    conn.rollback()
+                    repos.finish_job_run(
+                        conn, job_id, status="error", detail=detail, error=str(exc)
+                    )
+                    conn.commit()
+                except Exception:
+                    logger.exception("failed to record settle job error after rollback")
                 return 1
     finally:
-        adapter.close()
+        if owns_adapter:
+            adapter.close()
 
 
 def main() -> None:

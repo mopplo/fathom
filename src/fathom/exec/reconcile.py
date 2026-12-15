@@ -23,6 +23,23 @@ def reconcile_live_crypto(
     adapter: BinanceLiveAdapter,
 ) -> ReconcileResult:
     """Compare open venue orders count vs pending live orders; halt on mismatch."""
+    stale = conn.execute(
+        """
+        SELECT COUNT(*)::int AS n FROM exec_orders
+        WHERE strategy = %s AND mode = 'live' AND status = 'pending'
+          AND created_at < NOW() - INTERVAL '120 seconds'
+        """,
+        (strategy,),
+    ).fetchone()
+    stale_n = int(stale["n"]) if stale else 0
+    if stale_n > 0:
+        repos.halt_exec_strategy(conn, strategy, reason="stale_pending_live_order")
+        return ReconcileResult(
+            False,
+            "stale_pending_live_order",
+            {"stale_pending": stale_n},
+        )
+
     try:
         open_orders = adapter.fetch_open_orders()
     except Exception as exc:  # noqa: BLE001
