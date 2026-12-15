@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from fathom.adapters.polymarket import PolymarketAdapter
+from fathom.core.config import Settings, get_settings
 from fathom.core.models import ForecastEstimate
 from fathom.db import repos
 from fathom.db.connection import connect
@@ -52,64 +53,76 @@ class FakeNotifier:
         return None
 
 
+def _scan_settings(base: Settings) -> Settings:
+    # Fixture markets end in 2099; default MAX_HOURS_TO_END=90d rejects them all.
+    return base.model_copy(
+        update={
+            "max_hours_to_end": 365.0 * 24.0 * 100.0,
+            "telegram_bot_token": "tok",
+            "telegram_chat_id": "1",
+        }
+    )
+
+
 def test_scan_survives_notify_failure_and_records_usage(test_settings, monkeypatch):
     monkeypatch.setenv("OPENCODE_API_KEY", "")
-    get_settings = __import__("fathom.core.config", fromlist=["get_settings"]).get_settings
     get_settings.cache_clear()
+    settings = _scan_settings(test_settings)
     payload = json.loads(FIXTURES.read_text())
-    # Keep only mid-price markets that pass filters loosely
-    adapter = PolymarketAdapter(test_settings, markets_payload=payload)
+    adapter = PolymarketAdapter(settings, markets_payload=payload)
     research = FakeResearch()
     code = scan_job.run(
         adapter=adapter,
         research=research,
         notifier=FakeNotifier(),
-        settings=test_settings,
+        settings=settings,
     )
     assert code == 0
-    with connect(test_settings) as conn:
+    with connect(settings) as conn:
         job = conn.execute(
             "SELECT status, detail FROM job_runs WHERE job_name='scan' ORDER BY id DESC LIMIT 1"
         ).fetchone()
         assert job["status"] == "ok"
         detail = job["detail"]
-        assert detail.get("forecasts", 0) > 0
-        assert detail.get("notify_errors", 0) > 0
+        assert detail.get("candidates", 0) > 0, detail
+        assert detail.get("forecasts", 0) > 0, detail
+        assert detail.get("notify_errors", 0) > 0, detail
         spend = repos.get_llm_spend_today(conn)
         assert spend > 0
 
 
 def test_scan_cooldown_skips_repeat_forecast(test_settings, monkeypatch):
     monkeypatch.setenv("OPENCODE_API_KEY", "")
-    get_settings = __import__("fathom.core.config", fromlist=["get_settings"]).get_settings
     get_settings.cache_clear()
+    settings = _scan_settings(test_settings)
     payload = json.loads(FIXTURES.read_text())
-    adapter = PolymarketAdapter(test_settings, markets_payload=payload)
+    adapter = PolymarketAdapter(settings, markets_payload=payload)
     research = FakeResearch()
     assert (
         scan_job.run(
             adapter=adapter,
             research=research,
             notifier=FakeNotifier(),
-            settings=test_settings,
+            settings=settings,
         )
         == 0
     )
-    with connect(test_settings) as conn:
+    with connect(settings) as conn:
         n1 = conn.execute("SELECT COUNT(*)::int AS n FROM forecasts").fetchone()["n"]
+        assert n1 > 0
     assert (
         scan_job.run(
             adapter=adapter,
             research=research,
             notifier=FakeNotifier(),
-            settings=test_settings,
+            settings=settings,
         )
         == 0
     )
-    with connect(test_settings) as conn:
+    with connect(settings) as conn:
         n2 = conn.execute("SELECT COUNT(*)::int AS n FROM forecasts").fetchone()["n"]
         job = conn.execute(
             "SELECT detail FROM job_runs WHERE job_name='scan' ORDER BY id DESC LIMIT 1"
         ).fetchone()
         assert n2 == n1
-        assert job["detail"].get("skipped_recent", 0) > 0
+        assert job["detail"].get("skipped_recent", 0) > 0, job["detail"]
