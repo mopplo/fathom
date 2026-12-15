@@ -29,10 +29,18 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-      - name: Apply migrations
+      # Ephemeral CI Postgres only (not your Supabase project). Needed so
+      # tests/integration can run; production schema you still apply manually.
+      - name: Prepare test DB schema
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq postgresql-client
+          # Stub Supabase roles so grants migrations work on vanilla Postgres.
+          psql "$FATHOM_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          DO $$ BEGIN CREATE ROLE service_role NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+          SQL
           for f in supabase/migrations/*.sql; do
             echo "Applying $f"
             psql "$FATHOM_TEST_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$f"
