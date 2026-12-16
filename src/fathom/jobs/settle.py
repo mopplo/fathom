@@ -18,7 +18,13 @@ def run(*, adapter: Any | None = None, settings: Settings | None = None) -> int:
     settings = settings or get_settings()
     owns_adapter = adapter is None
     adapter = adapter or PolymarketAdapter(settings)
-    detail: dict = {"settled": 0, "open": 0, "unknown": 0, "trades_settled": 0}
+    detail: dict = {
+        "settled": 0,
+        "open": 0,
+        "unknown": 0,
+        "lookup_errors": 0,
+        "trades_settled": 0,
+    }
 
     try:
         with connection(settings) as conn:
@@ -27,7 +33,12 @@ def run(*, adapter: Any | None = None, settings: Settings | None = None) -> int:
             try:
                 rows = repos.list_unsettled_forecasts(conn)
                 for row in rows:
-                    res = adapter.resolution(row["market_id"])
+                    try:
+                        res = adapter.resolution(row["market_id"])
+                    except Exception:
+                        detail["lookup_errors"] += 1
+                        logger.exception("resolution lookup failed for %s", row["market_id"])
+                        continue
                     if res is None:
                         detail["open"] += 1
                         continue
@@ -58,7 +69,14 @@ def run(*, adapter: Any | None = None, settings: Settings | None = None) -> int:
                     )
 
                 for market in repos.list_unsettled_trade_markets(conn):
-                    res = adapter.resolution(str(market["market_id"]))
+                    try:
+                        res = adapter.resolution(str(market["market_id"]))
+                    except Exception:
+                        detail["lookup_errors"] += 1
+                        logger.exception(
+                            "trade resolution lookup failed for %s", market["market_id"]
+                        )
+                        continue
                     if res is None or res.outcome == "unknown":
                         continue
                     n = repos.settle_trades(

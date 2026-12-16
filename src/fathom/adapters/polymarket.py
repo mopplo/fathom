@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -8,6 +9,8 @@ import httpx
 
 from fathom.core.config import Settings, get_settings
 from fathom.core.models import Market, MarketSnapshot, OrderBook, Resolution
+
+logger = logging.getLogger("fathom.polymarket")
 
 
 def _parse_dt(value: str | None) -> datetime | None:
@@ -245,7 +248,11 @@ class PolymarketAdapter:
         )
 
     def resolution(self, market_id: str) -> Resolution | None:
-        market = self._fetch_market(market_id)
+        try:
+            market = self._fetch_market(market_id)
+        except KeyError:
+            logger.warning("market not found for resolution: %s", market_id)
+            return None
         if not market.get("closed") and not market.get("umaResolutionStatus"):
             if not market.get("resolved"):
                 return None
@@ -320,16 +327,22 @@ class PolymarketAdapter:
         return row
 
     def _fetch_by_condition_id(self, condition_id: str) -> dict[str, Any]:
-        resp = self._http().get(
-            f"{self.settings.polymarket_gamma_base}/markets",
-            params={"condition_ids": condition_id},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        rows = data if isinstance(data, list) else data.get("data", [])
-        if not rows:
-            raise KeyError(condition_id)
-        return rows[0]
+        # Gamma omits closed markets unless closed=true, which settle needs.
+        queries: list[dict[str, Any]] = [
+            {"condition_ids": condition_id},
+            {"condition_ids": condition_id, "closed": "true"},
+        ]
+        for params in queries:
+            resp = self._http().get(
+                f"{self.settings.polymarket_gamma_base}/markets",
+                params=params,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            rows = data if isinstance(data, list) else data.get("data", []) or []
+            if rows:
+                return rows[0]
+        raise KeyError(condition_id)
 
     def _to_market(self, row: dict[str, Any]) -> Market:
         market_id = str(row.get("conditionId") or row.get("id"))
