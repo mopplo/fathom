@@ -703,7 +703,24 @@ app.post("/fills", async (c) => {
     strategy_version: "v0.1.0",
   });
   if (error) return c.json({ error: error.message }, 500);
-  return c.json({ ok: true });
+  const rawSide = String(payload.side).toLowerCase();
+  const side = rawSide === "yes" || rawSide === "buy" || rawSide === "long" ? "buy" : "sell";
+  const ledger = await db.from("exec_fills").insert({
+    order_id: null,
+    price,
+    qty,
+    fee_usd: fee,
+    slippage_usd: 0,
+    mode: "paper",
+    source: "manual",
+    strategy: "polymarket_prob",
+    lane: "PRED",
+    symbol_or_market: String(payload.market_id),
+    side,
+    realized_pnl_usd: side === "buy" ? -fee : null,
+    venue_fill_id: payload.decision_id ? `decision:${payload.decision_id}` : null,
+  });
+  return c.json({ ok: true, ledger: ledger.error ? "pending_migration" : "recorded" });
 });
 
 async function telegramReply(env: Env, chatId: number, text: string) {

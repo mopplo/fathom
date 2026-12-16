@@ -14,6 +14,7 @@ from fathom.exec.live_gate import check_live_gate
 from fathom.exec.reconcile import reconcile_live_crypto
 from fathom.exec.strategies import strategy_control_name
 from fathom.jobs.chain_scan import run_chain_scan
+from fathom.ledger.mark import mark_open_positions
 
 logger = logging.getLogger("fathom.exec_job")
 
@@ -86,6 +87,12 @@ def run_once(
                     if live and ctrl["halted"]:
                         result = {**result, "halted_reduce_only": True}
                     detail["strategies"][alias] = result
+
+                try:
+                    detail["marks"] = mark_open_positions(conn, settings, repos)
+                except Exception:
+                    logger.exception("equity mark failed (isolated)")
+                    detail["marks"] = {"error": "mark_failed"}
 
                 repos.finish_job_run(conn, job_id, status="ok", detail=detail)
                 conn.commit()

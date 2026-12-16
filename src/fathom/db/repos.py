@@ -791,6 +791,112 @@ def update_exec_order_status(
     )
 
 
+def list_fills_for_derive(conn: psycopg.Connection) -> list[dict[str, Any]]:
+    manual_sql = """
+        SELECT
+          COALESCE(f.strategy, o.strategy) AS strategy,
+          COALESCE(f.lane, o.lane) AS lane,
+          COALESCE(f.symbol_or_market, o.symbol_or_market) AS symbol,
+          f.mode,
+          COALESCE(f.side, o.side) AS side,
+          f.qty, f.price, f.fee_usd
+        FROM exec_fills f
+        LEFT JOIN exec_orders o ON o.id = f.order_id
+        ORDER BY f.id
+    """
+    order_sql = """
+        SELECT o.strategy, o.lane, o.symbol_or_market AS symbol, f.mode, o.side,
+               f.qty, f.price, f.fee_usd
+        FROM exec_fills f
+        JOIN exec_orders o ON o.id = f.order_id
+        ORDER BY f.id
+    """
+    try:
+        return list(conn.execute(manual_sql).fetchall())
+    except Exception:
+        conn.rollback()
+        return list(conn.execute(order_sql).fetchall())
+
+
+def insert_equity_snapshot(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    mode: str,
+    cash: float,
+    mtm_value: float,
+    realized: float,
+    unrealized: float,
+) -> int:
+    row = conn.execute(
+        """
+        INSERT INTO equity_snapshots (strategy, mode, cash, mtm_value, realized, unrealized)
+        VALUES (%(strategy)s, %(mode)s, %(cash)s, %(mtm)s, %(realized)s, %(unrealized)s)
+        RETURNING id
+        """,
+        {
+            "strategy": strategy,
+            "mode": mode,
+            "cash": cash,
+            "mtm": mtm_value,
+            "realized": realized,
+            "unrealized": unrealized,
+        },
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def import_manual_trades(conn: psycopg.Connection) -> int:
+    """Copy unsettled board trades into exec_fills. No-op until the ledger migration exists."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT t.*
+            FROM trades t
+            WHERE NOT EXISTS (
+              SELECT 1 FROM exec_fills f
+              WHERE f.venue_fill_id = 'trade:' || t.id::text
+            )
+            ORDER BY t.id
+            """
+        ).fetchall()
+    except Exception:
+        conn.rollback()
+        return 0
+    inserted = 0
+    for trade in rows:
+        raw_side = str(trade["side"]).lower()
+        side = "buy" if raw_side in ("buy", "yes", "long") else "sell"
+        try:
+            conn.execute(
+                """
+                INSERT INTO exec_fills (
+                  order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id,
+                  realized_pnl_usd, source, strategy, lane, symbol_or_market, side
+                ) VALUES (
+                  NULL, %(price)s, %(qty)s, %(fee)s, 0, 'paper', %(fill_id)s,
+                  %(realized)s, 'manual', %(strategy)s, 'PRED', %(symbol)s, %(side)s
+                )
+                """,
+                {
+                    "price": trade["price"],
+                    "qty": trade["qty"],
+                    "fee": trade["fee_usd"],
+                    "fill_id": f"trade:{trade['id']}",
+                    "realized": -float(trade["fee_usd"] or 0) if side == "buy" else None,
+                    "strategy": trade["strategy"],
+                    "symbol": trade["market_id"],
+                    "side": side,
+                },
+            )
+            inserted += 1
+        except Exception:
+            conn.rollback()
+            return inserted
+    return inserted
+
+
 def insert_exec_fill(
     conn: psycopg.Connection,
     *,
