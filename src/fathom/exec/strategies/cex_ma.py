@@ -6,6 +6,7 @@ from typing import Any, Literal
 from fathom.adapters.cex_spot import CexSpotAdapter
 from fathom.core.config import Settings
 from fathom.exec.types import Signal
+from fathom.portfolio.sizer import size_target_weight
 from fathom.strategy.clock import SystemClock
 from fathom.strategy.context import EmptyFeatures, StrategyContext
 from fathom.strategy.marketdata import LiveMarketData
@@ -100,6 +101,8 @@ class CexMaStrategy:
 def _views_to_signals(
     views: list[View],
     positions: dict[str, dict[str, Any]],
+    *,
+    sleeve_usd: float,
 ) -> list[Signal]:
     out: list[Signal] = []
     for view in views:
@@ -114,9 +117,16 @@ def _views_to_signals(
         current: Side = "long" if qty_open > 0 else "flat"
         if target == current:
             continue
-        notional = float(view.meta.get("notional_usd") or 0.0)
+        sized = size_target_weight(
+            view,
+            price=price,
+            volatility=view.meta.get("volatility"),
+            sleeve_usd=sleeve_usd,
+            vol_target=float(view.meta.get("vol_target") or 0.0),
+        )
+        notional = sized.notional_usd
         if target == "long":
-            qty = notional / price if price else 0.0
+            qty = sized.qty
             out.append(
                 Signal(
                     strategy="cex_ma_paper",
@@ -130,7 +140,7 @@ def _views_to_signals(
                     notional_usd=notional,
                     signal_key=f"cex_ma:{symbol}:long:{bar_count}:{price:.4f}",
                     quote_age_s=0.0,
-                    meta={"bar_count": bar_count},
+                    meta={"bar_count": bar_count, "event_key": view.event_key},
                 )
             )
         elif qty_open > 0:
@@ -147,7 +157,7 @@ def _views_to_signals(
                     notional_usd=qty_open * price,
                     signal_key=f"cex_ma:{symbol}:flat:{bar_count}:{price:.4f}",
                     quote_age_s=0.0,
-                    meta={"bar_count": bar_count},
+                    meta={"bar_count": bar_count, "event_key": view.event_key},
                 )
             )
     return out
@@ -175,18 +185,7 @@ def collect_cex_ma_signals(
             features=EmptyFeatures(),
         )
         views = strategy.on_tick(ctx)
-        stamped = [
-            View(
-                instrument=view.instrument,
-                kind=view.kind,
-                value=view.value,
-                confidence=view.confidence,
-                event_key=view.event_key,
-                meta={**view.meta, "notional_usd": settings.paper_notional_usd},
-            )
-            for view in views
-        ]
-        return _views_to_signals(stamped, positions)
+        return _views_to_signals(views, positions, sleeve_usd=settings.paper_notional_usd)
     finally:
         if owns:
             ad.close()

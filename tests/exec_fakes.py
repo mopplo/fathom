@@ -31,6 +31,7 @@ class FakeRepos:
         self.halt_calls: list[tuple[str, str]] = []
         self._order_id = 0
         self._fill_id = 0
+        self.open_exposure_usd = 0.0
 
     def get_exec_controls(self, _conn: Any, strategy: str) -> dict[str, Any] | None:
         return self.controls.get(strategy)
@@ -298,6 +299,9 @@ class FakeRepos:
 
     def get_paper_position(self, _conn: Any, symbol: str, strategy: str) -> dict[str, Any] | None:
         return self.paper_positions.get((symbol, strategy))
+
+    def get_open_exposure_usd(self, _conn: Any, venue: str | None = None) -> float:
+        return float(self.open_exposure_usd)
 
     def list_open_pred_exec_markets(self, _conn: Any, strategy: str) -> set[str]:
         return {

@@ -16,6 +16,14 @@ class EmptyFeatures:
         return None
 
 
+class DictFeatures:
+    def __init__(self, values: dict[str, Any] | None = None) -> None:
+        self._values = dict(values or {})
+
+    def get(self, key: str) -> Any:
+        return self._values.get(key)
+
+
 @dataclass(frozen=True)
 class PositionSnapshot:
     instrument: str

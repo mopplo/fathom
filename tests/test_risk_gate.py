@@ -136,6 +136,27 @@ def test_reject_mode_mismatch():
     assert not d.ok and d.reason == "mode_mismatch"
 
 
+def test_reject_event_exposure():
+    pos = PositionView("pred_edge_paper", "m-a", "paper", "long", 10.0, 5.0, 0.0)
+    d = check(
+        _intent(
+            lane="PRED",
+            strategy="pred_edge_paper",
+            venue="polymarket",
+            symbol_or_market="m-b",
+            qty=2.0,
+            limit_price=5.0,
+            notional_usd=10.0,
+            meta={"event_key": "evt", "event_members": ["m-a", "m-b"]},
+        ),
+        controls=_controls(lane="PRED", strategy="pred_edge_paper", symbol_whitelist=()),
+        positions=[pos],
+        today_pnl=0,
+        max_event_usd=55,
+    )
+    assert not d.ok and d.reason == "event_exposure"
+
+
 def test_reject_invalid_size():
     d = check(_intent(qty=0, notional_usd=0), controls=_controls(), positions=[], today_pnl=0)
     assert not d.ok and d.reason == "invalid_size"

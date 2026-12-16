@@ -209,8 +209,12 @@ class ExecutionEngine:
         last_age = repos.last_order_age_seconds(
             self.conn, signal.strategy, signal.symbol_or_market, mode
         )
+        max_event = None
+        if intent.meta.get("event_key"):
+            max_event = controls.bankroll_usd * self.settings.max_unresolved_exposure_pct
         decision = risk_check(
             intent,
+            max_event_usd=max_event,
             controls=controls if controls.mode == mode else ExecControls(
                 strategy=controls.strategy,
                 lane=controls.lane,
@@ -367,7 +371,13 @@ class ExecutionEngine:
             return fn(settings=self.settings, positions=positions)
         if control_name == "pred_edge_paper":
             open_m = repos.list_open_pred_exec_markets(self.conn, control_name)
-            return fn(settings=self.settings, conn=self.conn, open_markets=open_m)
+            exposure = repos.get_open_exposure_usd(self.conn)
+            return fn(
+                settings=self.settings,
+                conn=self.conn,
+                open_markets=open_m,
+                open_exposure_usd=exposure,
+            )
         return fn(settings=self.settings)
 
     def run_strategy(
