@@ -234,7 +234,7 @@ export function Board() {
             </span>
           ))
         )}
-        {lane.value !== "OVERVIEW" ? (
+        {lane.value === "PRED" || lane.value === "CRYPTO" || lane.value === "CHAIN" ? (
           <span class="exec-chip">
             <button
               type="button"
