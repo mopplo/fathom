@@ -66,6 +66,41 @@ export type ExecLaneStatus = {
   loss_limit: number;
 };
 
+export type StrategyRow = {
+  strategy: string;
+  lane: string;
+  mode: string;
+  halted: boolean;
+  bankroll_usd: number;
+  version: string | null;
+  trades: number | null;
+  max_drawdown: number | null;
+  pnl: number | null;
+  min_samples: number;
+  max_drawdown_pct: number;
+};
+
+export type StrategiesResponse = { strategies: StrategyRow[]; error?: string };
+export type EquityPoint = {
+  ts: string;
+  strategy: string;
+  mode: string;
+  cash: number;
+  mtm_value: number;
+  realized: number;
+  unrealized: number;
+};
+export type EquityResponse = { points: EquityPoint[]; error?: string };
+export type OrdersResponse = { orders: Array<Record<string, unknown>>; error?: string };
+export type BacktestRun = {
+  id: number;
+  strategy: string;
+  strategy_version: string;
+  report: Record<string, unknown> | null;
+  created_at: string;
+};
+export type BacktestsResponse = { runs: BacktestRun[]; error?: string };
+
 export type ExecResponse = {
   generated_at: string;
   controls: Array<Record<string, unknown>>;
@@ -138,6 +173,11 @@ export const api = {
   crypto: () => getJson<CryptoResponse>("/api/crypto"),
   status: () => getJson<StatusResponse>("/api/status"),
   exec: () => getJson<ExecResponse>("/api/exec"),
+  strategies: () => getJson<StrategiesResponse>("/api/strategies"),
+  equity: (strategy: string) =>
+    getJson<EquityResponse>(`/api/equity?strategy=${encodeURIComponent(strategy)}`),
+  orders: () => getJson<OrdersResponse>("/api/orders"),
+  backtests: () => getJson<BacktestsResponse>("/api/backtests"),
   overview: () => getJson<OverviewResponse>("/api/overview"),
   chain: () => getJson<ChainResponse>("/api/chain"),
   journal: () => getJson<{ decisions: unknown[]; trades: unknown[] }>("/api/journal"),

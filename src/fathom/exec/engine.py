@@ -11,7 +11,7 @@ from fathom.exec.adapters.binance_live import BinanceLiveAdapter
 from fathom.exec.adapters.paper import PaperAdapter
 from fathom.exec.idempotency import client_order_id
 from fathom.exec.live_gate import check_live_gate
-from fathom.exec.risk_gate import check as risk_check
+from fathom.exec.order_manager import submit_intent
 from fathom.exec.strategies import resolve_strategy, strategy_control_name
 from fathom.exec.types import (
     ExecControls,
@@ -20,6 +20,7 @@ from fathom.exec.types import (
     PositionView,
     Signal,
 )
+from fathom.strategy.view import View
 
 logger = logging.getLogger("fathom.exec")
 
@@ -53,16 +54,18 @@ class ExecutionEngine:
         *,
         paper: PaperAdapter | None = None,
         live: BinanceLiveAdapter | None = None,
+        store: Any | None = None,
     ) -> None:
         self.conn = conn
         self.settings = settings
         self.paper = paper or PaperAdapter(settings)
         self.live = live
+        self.store = store if store is not None else repos
 
     def _ensure_controls(self, strategy: str, lane: str) -> ExecControls:
-        row = repos.get_exec_controls(self.conn, strategy)
+        row = self.store.get_exec_controls(self.conn, strategy)
         if row is None:
-            repos.upsert_exec_controls(
+            self.store.upsert_exec_controls(
                 self.conn,
                 strategy=strategy,
                 lane=lane,
@@ -82,12 +85,12 @@ class ExecutionEngine:
                     else ""
                 ),
             )
-            row = repos.get_exec_controls(self.conn, strategy)
+            row = self.store.get_exec_controls(self.conn, strategy)
             assert row is not None
         return _parse_controls(row)
 
     def _positions(self, strategy: str, mode: Mode) -> list[PositionView]:
-        rows = repos.list_exec_positions(self.conn, strategy=strategy, mode=mode)
+        rows = self.store.list_exec_positions(self.conn, strategy=strategy, mode=mode)
         return [
             PositionView(
                 strategy=r["strategy"],
@@ -138,7 +141,7 @@ class ExecutionEngine:
         fee_usd: float,
     ) -> float:
         """Apply fill to position ledger. Returns realized PnL for this fill."""
-        pos = repos.get_exec_position(self.conn, strategy, symbol, mode)
+        pos = self.store.get_exec_position(self.conn, strategy, symbol, mode)
         cur_qty = float(pos["qty"]) if pos else 0.0
         avg = float(pos["avg_price"]) if pos else 0.0
         realized = float(pos["realized_pnl_usd"]) if pos else 0.0
@@ -146,7 +149,7 @@ class ExecutionEngine:
             fill_realized = -fee_usd
             new_qty = cur_qty + qty
             new_avg = ((avg * cur_qty) + price * qty) / new_qty if new_qty else 0.0
-            repos.upsert_exec_position(
+            self.store.upsert_exec_position(
                 self.conn,
                 strategy=strategy,
                 lane=lane,
@@ -161,7 +164,7 @@ class ExecutionEngine:
 
         fill_realized = (price - avg) * qty - fee_usd
         new_qty = max(0.0, cur_qty - qty)
-        repos.upsert_exec_position(
+        self.store.upsert_exec_position(
             self.conn,
             strategy=strategy,
             lane=lane,
@@ -195,156 +198,7 @@ class ExecutionEngine:
                 logger.warning("live gate failed (%s); falling back to paper", gate.reason)
 
         intent = self._signal_to_intent(signal, mode, controls)
-
-        existing = repos.find_exec_order_by_client_id(self.conn, intent.client_order_id)
-        if existing:
-            return {
-                "status": "duplicate",
-                "order_id": existing["id"],
-                "client_order_id": intent.client_order_id,
-            }
-
-        positions = self._positions(signal.strategy, mode)
-        today_pnl = repos.today_exec_pnl(self.conn, signal.strategy, mode)
-        last_age = repos.last_order_age_seconds(
-            self.conn, signal.strategy, signal.symbol_or_market, mode
-        )
-        decision = risk_check(
-            intent,
-            controls=controls if controls.mode == mode else ExecControls(
-                strategy=controls.strategy,
-                lane=controls.lane,
-                mode=mode,  # type: ignore[arg-type]
-                halted=controls.halted,
-                halt_reason=controls.halt_reason,
-                daily_loss_limit_usd=controls.daily_loss_limit_usd,
-                max_order_usd=controls.max_order_usd,
-                max_open_positions=controls.max_open_positions,
-                bankroll_usd=controls.bankroll_usd,
-                symbol_whitelist=controls.symbol_whitelist,
-                cooldown_seconds=controls.cooldown_seconds,
-            ),
-            positions=positions,
-            today_pnl=today_pnl,
-            last_order_age_s=last_age,
-        )
-        if not decision.ok:
-            order_id = repos.insert_exec_order(
-                self.conn,
-                client_order_id=intent.client_order_id,
-                strategy=intent.strategy,
-                lane=intent.lane,
-                venue=intent.venue,
-                symbol_or_market=intent.symbol_or_market,
-                side=intent.side,
-                qty=intent.qty,
-                limit_price=intent.limit_price,
-                notional_usd=intent.notional_usd,
-                mode=mode,
-                status="rejected",
-                reject_reason=decision.reason,
-                signal_json={"signal_key": signal.signal_key, **signal.meta},
-            )
-            if decision.reason == "daily_loss_limit":
-                repos.halt_exec_strategy(self.conn, signal.strategy, reason="daily_loss_limit")
-            self.conn.commit()
-            return {"status": "rejected", "reason": decision.reason, "order_id": order_id}
-
-        order_id = repos.insert_exec_order(
-            self.conn,
-            client_order_id=intent.client_order_id,
-            strategy=intent.strategy,
-            lane=intent.lane,
-            venue=intent.venue,
-            symbol_or_market=intent.symbol_or_market,
-            side=intent.side,
-            qty=intent.qty,
-            limit_price=intent.limit_price,
-            notional_usd=intent.notional_usd,
-            mode=mode,
-            status="pending",
-            signal_json={"signal_key": signal.signal_key, **signal.meta},
-        )
-        # Persist pending before venue call so a later rollback cannot erase a real fill.
-        self.conn.commit()
-
-        if mode == "live":
-            if self.live is None:
-                self.live = BinanceLiveAdapter(self.settings)
-            result = self.live.place(intent)
-        else:
-            result = self.paper.place(intent)
-
-        if result.status == "rejected":
-            repos.update_exec_order_status(
-                self.conn, order_id, status="rejected", reject_reason=result.reject_reason
-            )
-            self.conn.commit()
-            return {"status": "rejected", "reason": result.reject_reason, "order_id": order_id}
-
-        repos.update_exec_order_status(
-            self.conn,
-            order_id,
-            status="filled" if result.status == "filled" else "submitted",
-            venue_order_id=result.venue_order_id,
-        )
-        if result.status == "filled":
-            fill_realized = self._apply_fill_to_position(
-                strategy=signal.strategy,
-                lane=signal.lane,
-                symbol=signal.symbol_or_market,
-                mode=mode,
-                side=signal.side,
-                qty=result.qty,
-                price=result.price,
-                fee_usd=result.fee_usd,
-            )
-            repos.insert_exec_fill(
-                self.conn,
-                order_id=order_id,
-                price=result.price,
-                qty=result.qty,
-                fee_usd=result.fee_usd,
-                slippage_usd=result.slippage_usd,
-                mode=mode,
-                venue_fill_id=result.venue_fill_id,
-                realized_pnl_usd=fill_realized,
-            )
-            # Keep legacy paper_* in sync for CRYPTO paper (one release)
-            if mode == "paper" and signal.lane == "CRYPTO":
-                pos = repos.get_exec_position(
-                    self.conn, signal.strategy, signal.symbol_or_market, mode
-                )
-                if pos:
-                    repos.upsert_paper_position(
-                        self.conn,
-                        symbol=signal.symbol_or_market,
-                        side=pos["side"],
-                        qty=float(pos["qty"]),
-                        avg_price=float(pos["avg_price"]),
-                        strategy=signal.strategy,
-                        strategy_version=self.settings.strategy_version,
-                    )
-                repos.insert_paper_fill(
-                    self.conn,
-                    symbol=signal.symbol_or_market,
-                    side=signal.side,
-                    qty=result.qty,
-                    price=result.price,
-                    fee_usd=result.fee_usd,
-                    slippage_usd=result.slippage_usd,
-                    strategy=signal.strategy,
-                    strategy_version=self.settings.strategy_version,
-                )
-
-        self.conn.commit()
-        return {
-            "status": result.status,
-            "order_id": order_id,
-            "mode": mode,
-            "price": result.price,
-            "qty": result.qty,
-        }
+        return submit_intent(self, intent, signal, mode, controls, self.store)
 
     def collect_signals(self, strategy_alias: str) -> list[Signal]:
         control_name = strategy_control_name(strategy_alias)
@@ -352,12 +206,12 @@ class ExecutionEngine:
         if control_name == "cex_ma_paper":
             positions = {
                 p["symbol_or_market"]: p
-                for p in repos.list_exec_positions(self.conn, strategy=control_name)
+                for p in self.store.list_exec_positions(self.conn, strategy=control_name)
             }
             # Also merge legacy paper positions
             for sym in self.settings.paper_symbol_list:
                 if sym not in positions:
-                    legacy = repos.get_paper_position(self.conn, sym, control_name)
+                    legacy = self.store.get_paper_position(self.conn, sym, control_name)
                     if legacy:
                         positions[sym] = {
                             "symbol_or_market": sym,
@@ -366,8 +220,14 @@ class ExecutionEngine:
                         }
             return fn(settings=self.settings, positions=positions)
         if control_name == "pred_edge_paper":
-            open_m = repos.list_open_pred_exec_markets(self.conn, control_name)
-            return fn(settings=self.settings, conn=self.conn, open_markets=open_m)
+            open_m = self.store.list_open_pred_exec_markets(self.conn, control_name)
+            exposure = self.store.get_open_exposure_usd(self.conn)
+            return fn(
+                settings=self.settings,
+                conn=self.conn,
+                open_markets=open_m,
+                open_exposure_usd=exposure,
+            )
         return fn(settings=self.settings)
 
     def run_strategy(
@@ -378,10 +238,18 @@ class ExecutionEngine:
             "signals": 0,
             "fills": 0,
             "rejects": 0,
+            "recorded": 0,
         }
         signals = self.collect_signals(strategy_alias)
         detail["signals"] = len(signals)
         for sig in signals:
+            if getattr(sig, "kind", None) == "alert" or (
+                isinstance(sig, View) and sig.meta.get("record_only")
+            ):
+                detail["recorded"] += 1
+                continue
+            if isinstance(sig, View):
+                continue
             result = self.process_signal(sig, force_mode=force_mode)
             if result.get("status") == "filled":
                 detail["fills"] += 1

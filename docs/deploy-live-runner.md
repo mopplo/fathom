@@ -199,6 +199,13 @@ docker run -d --name fathom-exec --restart unless-stopped \
 
 上线 v0.4 前在 Supabase 执行 `supabase/migrations/20261215000000_chain.sql`，并 redeploy Worker + `fly deploy --ha=false`。
 
+## 调度分工
+
+每个策略的运行间隔写在 `config/strategies.toml` 的 `cadence_seconds`。`fathom-exec --loop` 只跑到期的策略，并用 Postgres advisory lock 避免和另一次运行撞车。
+
+- GitHub Actions 继续跑慢任务：scan、settle，以及小时级的 `cex_ma` / `pred_edge` paper。
+- Fly 常驻进程只留给以后对延迟敏感的策略（新闻、做市）。在那之前，Fly 上的 `--loop` 可以继续跑 paper，锁会让重叠的一次直接跳过。
+
 ## 不在本文范围
 
 - 把 scan / settle 从 GHA 迁走（以后可选）。

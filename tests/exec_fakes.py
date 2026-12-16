@@ -31,6 +31,7 @@ class FakeRepos:
         self.halt_calls: list[tuple[str, str]] = []
         self._order_id = 0
         self._fill_id = 0
+        self.open_exposure_usd = 0.0
 
     def get_exec_controls(self, _conn: Any, strategy: str) -> dict[str, Any] | None:
         return self.controls.get(strategy)
@@ -139,6 +140,7 @@ class FakeRepos:
         reject_reason: str = "",
         signal_json: dict[str, Any] | None = None,
         venue_order_id: str | None = None,
+        strategy_version: str | None = None,
     ) -> int:
         self._order_id += 1
         row = {
@@ -157,6 +159,7 @@ class FakeRepos:
             "reject_reason": reject_reason,
             "signal_json": signal_json or {},
             "venue_order_id": venue_order_id,
+            "strategy_version": strategy_version or "",
             "created_at": datetime.now(UTC),
         }
         self.orders.append(row)
@@ -170,6 +173,9 @@ class FakeRepos:
         status: str,
         reject_reason: str = "",
         venue_order_id: str | None = None,
+        filled_qty: float | None = None,
+        fill_model: str | None = None,
+        quote_snapshot: dict[str, Any] | None = None,
     ) -> None:
         for o in self.orders:
             if o["id"] == order_id:
@@ -177,6 +183,12 @@ class FakeRepos:
                 o["reject_reason"] = reject_reason
                 if venue_order_id is not None:
                     o["venue_order_id"] = venue_order_id
+                if filled_qty is not None:
+                    o["filled_qty"] = filled_qty
+                if fill_model is not None:
+                    o["fill_model"] = fill_model
+                if quote_snapshot is not None:
+                    o["quote_snapshot"] = quote_snapshot
                 return
 
     def insert_exec_fill(
@@ -298,6 +310,9 @@ class FakeRepos:
 
     def get_paper_position(self, _conn: Any, symbol: str, strategy: str) -> dict[str, Any] | None:
         return self.paper_positions.get((symbol, strategy))
+
+    def get_open_exposure_usd(self, _conn: Any, venue: str | None = None) -> float:
+        return float(self.open_exposure_usd)
 
     def list_open_pred_exec_markets(self, _conn: Any, strategy: str) -> set[str]:
         return {

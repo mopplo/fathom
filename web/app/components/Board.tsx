@@ -7,9 +7,6 @@ import {
   chain,
   commandOpen,
   crypto,
-  cryptoQuotes,
-  displayDelta,
-  displayEdge,
   displayMid,
   drawer,
   execState,
@@ -19,9 +16,7 @@ import {
   loadError,
   overview,
   polyConn,
-  predQuotes,
   selectedChainKey,
-  selectedChainPair,
   selectedId,
   selectedItem,
   setFillToken,
@@ -30,14 +25,13 @@ import {
 } from "../store";
 import { connectBinance } from "../ws/binance";
 import { connectPolymarket, type PolyClient } from "../ws/polymarket";
-import { EmptyState } from "./EmptyState";
 import { ExecPanel } from "./ExecPanel";
 import { Overview } from "./Overview";
-import { SystemPulse } from "./SystemPulse";
-import { TopBar } from "./TopBar";
-import { ChainInspector } from "./inspectors/ChainInspector";
-import { CryptoInspector } from "./inspectors/CryptoInspector";
-import { PredInspector } from "./inspectors/PredInspector";
+import { Shell } from "./layout/Shell";
+import { ChainView } from "./views/ChainView";
+import { CryptoView } from "./views/CryptoView";
+import { PredView } from "./views/PredView";
+import { StrategiesView } from "./views/StrategiesView";
 
 function connClass(s: string) {
   if (s === "LIVE") return "ok";
@@ -47,6 +41,8 @@ function connClass(s: string) {
 
 export function Board() {
   const [, setTick] = useState(0);
+  const refreshedAt = useRef<number | null>(null);
+  const [predSort, setPredSort] = useState<"edge" | "m" | "ttl">("edge");
   const polyRef = useRef<PolyClient | null>(null);
   const [journal, setJournal] = useState<{ decisions: unknown[]; trades: unknown[] } | null>(null);
   const [calibration, setCalibration] = useState<{
@@ -100,6 +96,7 @@ export function Board() {
     }
     const ids = b.items.map((i) => i.yes_token_id).filter(Boolean) as string[];
     polyRef.current?.setAssets(ids);
+    refreshedAt.current = Date.now();
   }
 
   async function openDrawer(id: "journal" | "calibration" | "llm" | "fill" | "keys" | "exec") {
@@ -159,6 +156,7 @@ export function Board() {
       if (e.key === "1") lane.value = "PRED";
       if (e.key === "2") lane.value = "CRYPTO";
       if (e.key === "3") lane.value = "CHAIN";
+      if (e.key === "4") lane.value = "STRATEGIES";
       if (e.key === "/") {
         e.preventDefault();
         document.getElementById("board-search")?.focus();
@@ -216,11 +214,10 @@ export function Board() {
     return !orderLane || orderLane === lane.value;
   });
 
-  return (
-    <div class="board board-v4">
-      <TopBar overall={overall} />
-      <SystemPulse overview={overview.value} />
+  const lagMs = refreshedAt.current == null ? null : Date.now() - refreshedAt.current;
 
+  return (
+    <Shell overall={overall} lagMs={lagMs} onKeys={() => void openDrawer("keys")}>
       <div class="exec-strip">
         {laneExec.length === 0 ? (
           <span class="muted">EXEC · no controls for lane</span>
@@ -237,7 +234,7 @@ export function Board() {
             </span>
           ))
         )}
-        {lane.value !== "OVERVIEW" ? (
+        {lane.value === "PRED" || lane.value === "CRYPTO" || lane.value === "CHAIN" ? (
           <span class="exec-chip">
             <button
               type="button"
@@ -265,6 +262,12 @@ export function Board() {
       </div>
 
       <div class="main">
+        {lane.value === "STRATEGIES" ? (
+          <div style={{ gridColumn: "1 / -1", overflow: "auto" }}>
+            <StrategiesView />
+          </div>
+        ) : null}
+
         {lane.value === "OVERVIEW" ? (
           <div style={{ gridColumn: "1 / -1" }}>
             <Overview
@@ -277,301 +280,32 @@ export function Board() {
         ) : null}
 
         {lane.value === "PRED" ? (
-          <>
-            <aside class="watch">
-              <div class="section-h">WATCHLIST</div>
-              <ul>
-                {filteredItems.value.map((item) => (
-                  <li
-                    key={item.market_id}
-                    class={selectedItem.value?.market_id === item.market_id ? "active" : ""}
-                    onClick={() => {
-                      selectedId.value = item.market_id;
-                    }}
-                  >
-                    <div class="q">{item.question}</div>
-                    <div class="meta">
-                      {item.edge != null ? (
-                        <span class={`chip ${(item.edge ?? 0) >= 0 ? "ok" : "bad"}`}>
-                          edge {fmtSigned(item.edge)}
-                        </span>
-                      ) : (
-                        "no fcst"
-                      )}{" "}
-                      · m {fmtNum(displayMid(item))}
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            </aside>
-            <section class="tape">
-              {tapeFilter.value === "EXEC" ? (
-                <>
-                  <div class="tape-head">
-                    <span>EXEC</span>
-                    <span class="num">SIDE</span>
-                    <span class="num">STATUS</span>
-                    <span class="num">MODE</span>
-                    <span class="num">QTY</span>
-                    <span class="num">PX</span>
-                  </div>
-                  {execOrders.length === 0 ? (
-                    <EmptyState
-                      title="NO_EXEC"
-                      reason={overview.value?.empty_reasons.PRED}
-                    />
-                  ) : (
-                    execOrders.map((o) => (
-                      <div key={String(o.id)} class="row">
-                        <span class="q">
-                          {String(o.strategy)} · {String(o.symbol_or_market)}
-                          {o.reject_reason ? ` · ${String(o.reject_reason)}` : ""}
-                        </span>
-                        <span class="num">{String(o.side)}</span>
-                        <span
-                          class={`num ${o.status === "filled" ? "ok" : o.status === "rejected" ? "bad" : ""}`}
-                        >
-                          {String(o.status)}
-                        </span>
-                        <span class="num">{String(o.mode)}</span>
-                        <span class="num">{fmtNum(Number(o.qty), 4)}</span>
-                        <span class="num">{fmtNum(Number(o.limit_price), 4)}</span>
-                      </div>
-                    ))
-                  )}
-                </>
-              ) : filteredItems.value.length === 0 ? (
-                <EmptyState title="NO_SIGNAL" reason={overview.value?.empty_reasons.PRED} />
-              ) : (
-                <>
-                  <div class="tape-head">
-                    <span>QUESTION</span>
-                    <span class="num">M</span>
-                    <span class="num">ΔM</span>
-                    <span class="num">P</span>
-                    <span class="num">EDGE</span>
-                    <span class="num">TTL</span>
-                  </div>
-                  {filteredItems.value.map((item) => {
-                    const mid = displayMid(item);
-                    const delta = displayDelta(item);
-                    const edge = displayEdge(item);
-                    const q = item.yes_token_id ? predQuotes.value[item.yes_token_id] : undefined;
-                    const flashing = Boolean(q && q.flashUntil > Date.now());
-                    const flashClass =
-                      flashing && delta != null ? (delta >= 0 ? "flash-up" : "flash-down") : "";
-                    return (
-                      <div
-                        key={item.market_id}
-                        class={`row ${selectedItem.value?.market_id === item.market_id ? "active" : ""} ${flashClass}`}
-                        onClick={() => {
-                          selectedId.value = item.market_id;
-                        }}
-                      >
-                        <span class="q">{item.question}</span>
-                        <span class="num">{fmtNum(mid)}</span>
-                        <span
-                          class={`num ${delta != null && delta >= 0 ? "ok" : delta != null ? "bad" : ""}`}
-                        >
-                          {fmtSigned(delta)}
-                        </span>
-                        <span class="num">{fmtNum(item.p)}</span>
-                        <span
-                          class={`num ${edge != null && edge >= 0 ? "ok" : edge != null ? "bad" : ""}`}
-                        >
-                          {fmtSigned(edge)}
-                        </span>
-                        <span class="num muted">
-                          {item.hours_to_end == null ? "—" : `${item.hours_to_end.toFixed(0)}h`}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-            </section>
-            <aside class="inspector">
-              <div class="section-h">INSPECTOR</div>
-              <PredInspector
-                item={selectedItem.value}
-                onFill={() => {
-                  const it = selectedItem.value;
-                  if (it) {
-                    setFillForm((f) => ({
-                      ...f,
-                      market_id: it.market_id,
-                      decision_id: it.decision ? String(it.decision.id) : "",
-                      forecast_id: it.forecast ? String(it.forecast.id) : "",
-                      price: String(displayMid(it) ?? ""),
-                    }));
-                  }
-                  void openDrawer("fill");
-                }}
-              />
-            </aside>
-          </>
+          <PredView
+            predSort={predSort}
+            setPredSort={setPredSort}
+            execOrders={execOrders}
+            onFill={() => {
+              const it = selectedItem.value;
+              if (it) {
+                setFillForm((form) => ({
+                  ...form,
+                  market_id: it.market_id,
+                  decision_id: it.decision ? String(it.decision.id) : "",
+                  forecast_id: it.forecast ? String(it.forecast.id) : "",
+                  price: String(displayMid(it) ?? ""),
+                }));
+              }
+              void openDrawer("fill");
+            }}
+          />
         ) : null}
 
         {lane.value === "CRYPTO" ? (
-          <>
-            <section class="tape">
-              {tapeFilter.value === "EXEC" ? (
-                <>
-                  <div class="tape-head">
-                    <span>EXEC</span>
-                    <span class="num">SIDE</span>
-                    <span class="num">STATUS</span>
-                    <span class="num">MODE</span>
-                    <span class="num">QTY</span>
-                    <span class="num">PX</span>
-                  </div>
-                  {execOrders.length === 0 ? (
-                    <EmptyState title="NO_EXEC" reason={overview.value?.empty_reasons.CRYPTO} />
-                  ) : (
-                    execOrders.map((o) => (
-                      <div key={String(o.id)} class="row">
-                        <span class="q">
-                          {String(o.strategy)} · {String(o.symbol_or_market)}
-                        </span>
-                        <span class="num">{String(o.side)}</span>
-                        <span class="num">{String(o.status)}</span>
-                        <span class="num">{String(o.mode)}</span>
-                        <span class="num">{fmtNum(Number(o.qty), 6)}</span>
-                        <span class="num">{fmtNum(Number(o.limit_price), 2)}</span>
-                      </div>
-                    ))
-                  )}
-                </>
-              ) : (
-                <>
-                  <div class="tape-head">
-                    <span>SYMBOL</span>
-                    <span class="num">LAST</span>
-                    <span class="num">POS</span>
-                    <span class="num">AVG</span>
-                    <span class="num">EQ</span>
-                    <span class="num">WS</span>
-                  </div>
-                  {(crypto.value?.symbols ?? ["BTCUSDT", "ETHUSDT"]).map((sym) => {
-                    const q = cryptoQuotes.value[sym];
-                    const pos = (crypto.value?.positions ?? []).find((p) => p.symbol === sym);
-                    const flashing = Boolean(q && q.flashUntil > Date.now());
-                    return (
-                      <div
-                        key={sym}
-                        class={`row ${cryptoSym === sym ? "active" : ""} ${flashing ? "flash-up" : ""}`}
-                        onClick={() => setCryptoSym(sym)}
-                      >
-                        <span class="q">{sym}</span>
-                        <span class="num">{fmtNum(q?.last ?? q?.mid, 2)}</span>
-                        <span class="num">{pos ? fmtNum(Number(pos.qty), 6) : "—"}</span>
-                        <span class="num">{pos ? fmtNum(Number(pos.avg_price), 2) : "—"}</span>
-                        <span class="num">{fmtNum(crypto.value?.equity_usd, 2)}</span>
-                        <span class={`num ${connClass(binanceConn.value)}`}>{binanceConn.value}</span>
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-            </section>
-            <aside class="inspector">
-              <div class="section-h">INSPECTOR</div>
-              <CryptoInspector
-                symbol={cryptoSym}
-                position={(crypto.value?.positions ?? []).find((p) => p.symbol === cryptoSym)}
-              />
-            </aside>
-          </>
+          <CryptoView symbol={cryptoSym} setSymbol={setCryptoSym} execOrders={execOrders} />
         ) : null}
 
-        {lane.value === "CHAIN" ? (
-          <>
-            <aside class="watch">
-              <div class="section-h">PAIRS</div>
-              {(chain.value?.pairs ?? []).length === 0 ? (
-                <EmptyState title="NO_PAIRS" reason={overview.value?.empty_reasons.CHAIN} />
-              ) : (
-                <ul>
-                  {(chain.value?.pairs ?? []).map((p) => {
-                    const key = `${p.chain_id}:${p.pair_address}`;
-                    return (
-                      <li
-                        key={key}
-                        class={selectedChainKey.value === key ? "active" : ""}
-                        onClick={() => {
-                          selectedChainKey.value = key;
-                        }}
-                      >
-                        <div class="q">
-                          {String(p.base_symbol)}/{String(p.quote_symbol)}
-                        </div>
-                        <div class="meta">
-                          {String(p.chain_id)} · vol {fmtNum(Number(p.volume_h24), 0)}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </aside>
-            <section class="tape">
-              <div class="tape-head">
-                <span>SIGNAL</span>
-                <span class="num">KIND</span>
-                <span class="num">SCORE</span>
-                <span class="num">CHAIN</span>
-              </div>
-              {(chain.value?.signals ?? []).length === 0 ? (
-                <EmptyState title="NO_SIGNALS" reason={overview.value?.empty_reasons.CHAIN} />
-              ) : (
-                (chain.value?.signals ?? []).map((s) => (
-                  <div
-                    key={String(s.id)}
-                    class="row"
-                    onClick={() => {
-                      selectedChainKey.value = `${s.chain_id}:${s.pair_address}`;
-                    }}
-                  >
-                    <span class="q">{String(s.reason)}</span>
-                    <span class="num">{String(s.kind)}</span>
-                    <span class="num">{fmtNum(Number(s.score), 2)}</span>
-                    <span class="num">{String(s.chain_id)}</span>
-                  </div>
-                ))
-              )}
-            </section>
-            <aside class="inspector">
-              <div class="section-h">INSPECTOR</div>
-              <ChainInspector
-                pair={selectedChainPair.value}
-                signals={chain.value?.signals ?? []}
-              />
-            </aside>
-          </>
-        ) : null}
+        {lane.value === "CHAIN" ? <ChainView /> : null}
       </div>
-
-      <footer class="status">
-        <span>
-          poly <strong class={connClass(polyConn.value)}>{polyConn.value}</strong>
-        </span>
-        <span>
-          binance <strong class={connClass(binanceConn.value)}>{binanceConn.value}</strong>
-        </span>
-        <span>
-          candidates <strong>{status.value?.candidates ?? "—"}</strong>
-        </span>
-        <span>
-          forecasts <strong>{status.value?.forecasts ?? "—"}</strong>
-        </span>
-        <span>
-          llm $<strong>{fmtNum(status.value?.llm_today?.cost_usd, 4)}</strong>
-        </span>
-        {loadError.value ? <span class="bad">{loadError.value}</span> : null}
-        <button type="button" onClick={() => void openDrawer("keys")}>
-          ? keys
-        </button>
-      </footer>
 
       {drawer.value ? (
         <div class="drawer-backdrop" onClick={() => (drawer.value = null)}>
@@ -581,7 +315,8 @@ export function Board() {
                 <h2>Keymap</h2>
                 <div class="keymap prose">
                   <div>
-                    <code>0</code> overview · <code>1</code>/<code>2</code>/<code>3</code> lanes
+                    <code>0</code> overview · <code>1</code>/<code>2</code>/<code>3</code> lanes ·{" "}
+                    <code>4</code> strategies
                   </div>
                   <div>
                     <code>j</code>/<code>k</code> move · <code>e</code> exec · <code>f</code> fill
@@ -781,18 +516,17 @@ export function Board() {
         <div class="cmd-backdrop" onClick={() => (commandOpen.value = false)}>
           <div class="cmd" onClick={(e) => e.stopPropagation()}>
             <h2>Command</h2>
+            <div class="group">LANES</div>
             <ul>
               {(
                 [
-                  ["Overview", () => (lane.value = "OVERVIEW")],
-                  ["PRED", () => (lane.value = "PRED")],
-                  ["CRYPTO", () => (lane.value = "CRYPTO")],
-                  ["CHAIN", () => (lane.value = "CHAIN")],
-                  ["Exec", () => void openDrawer("exec")],
-                  ["Journal", () => void openDrawer("journal")],
-                  ["Fill", () => void openDrawer("fill")],
+                  ["Overview", "0", () => (lane.value = "OVERVIEW")],
+                  ["PRED", "1", () => (lane.value = "PRED")],
+                  ["CRYPTO", "2", () => (lane.value = "CRYPTO")],
+                  ["CHAIN", "3", () => (lane.value = "CHAIN")],
+                  ["Strategies", "4", () => (lane.value = "STRATEGIES")],
                 ] as const
-              ).map(([label, fn]) => (
+              ).map(([label, key, fn]) => (
                 <li
                   key={label}
                   onClick={() => {
@@ -800,13 +534,35 @@ export function Board() {
                     commandOpen.value = false;
                   }}
                 >
-                  {label}
+                  <span>{label}</span>
+                  <kbd>{key}</kbd>
+                </li>
+              ))}
+            </ul>
+            <div class="group">TOOLS</div>
+            <ul>
+              {(
+                [
+                  ["Exec", "e", () => void openDrawer("exec")],
+                  ["Journal", "g j", () => void openDrawer("journal")],
+                  ["Fill", "f", () => void openDrawer("fill")],
+                ] as const
+              ).map(([label, key, fn]) => (
+                <li
+                  key={label}
+                  onClick={() => {
+                    fn();
+                    commandOpen.value = false;
+                  }}
+                >
+                  <span>{label}</span>
+                  <kbd>{key}</kbd>
                 </li>
               ))}
             </ul>
           </div>
         </div>
       ) : null}
-    </div>
+    </Shell>
   );
 }

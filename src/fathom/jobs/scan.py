@@ -9,10 +9,12 @@ from fathom.core.config import Settings, get_settings
 from fathom.db import repos
 from fathom.db.connection import connect, connection
 from fathom.notify.telegram import TelegramNotifier
+from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.budget import BudgetBreaker
 from fathom.research.client import OpenCodeGoClient
-from fathom.risk.sizing import evaluate_risk
 from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
+from fathom.strategy.registry import version_for
+from fathom.strategy.view import View
 
 logger = logging.getLogger("fathom.scan")
 
@@ -135,23 +137,34 @@ def run(
                                     cost_usd=result.cost_usd,
                                     snapshot_id=snap_id,
                                     strategy=settings.strategy_polymarket,
-                                    strategy_version=settings.strategy_version,
+                                    strategy_version=version_for(
+                                        settings.strategy_polymarket,
+                                        settings.strategy_version,
+                                    ),
                                 )
                                 detail["forecasts"] += 1
                                 estimates_done += 1
 
                                 open_exp = repos.get_open_exposure_usd(conn)
-                                risk = evaluate_risk(
-                                    p=result.estimate.p,
-                                    market_price=candidate.yes_price,
-                                    bankroll_usd=settings.bankroll_usd,
+                                view = View(
+                                    instrument=f"{candidate.venue}:{candidate.market_id}",
+                                    kind="probability",
+                                    value=result.estimate.p,
+                                    confidence=result.estimate.confidence,
+                                    event_key=candidate.market_id,
+                                    meta={
+                                        "m": candidate.yes_price,
+                                        "spread": candidate.spread,
+                                        "liquidity": candidate.liquidity,
+                                        "hours_to_end": candidate.hours_to_end,
+                                        "market_id": candidate.market_id,
+                                        "venue": candidate.venue,
+                                    },
+                                )
+                                risk = size_probability(
+                                    view,
+                                    config=SizerConfig.from_settings(settings),
                                     open_exposure_usd=open_exp,
-                                    kelly_fraction=settings.kelly_fraction,
-                                    max_risk_per_trade_pct=settings.max_risk_per_trade_pct,
-                                    max_total_exposure_pct=settings.max_total_exposure_pct,
-                                    max_unresolved_exposure_pct=(
-                                        settings.max_unresolved_exposure_pct
-                                    ),
                                 )
                                 decision_id = repos.insert_decision(
                                     conn,
@@ -164,7 +177,10 @@ def run(
                                     risk_reason=risk.reason,
                                     source="scan",
                                     strategy=settings.strategy_polymarket,
-                                    strategy_version=settings.strategy_version,
+                                    strategy_version=version_for(
+                                        settings.strategy_polymarket,
+                                        settings.strategy_version,
+                                    ),
                                 )
                                 if risk.allow:
                                     try:

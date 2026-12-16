@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+from typing import Any
+
+from fathom.exec.idempotency import client_order_id
+from fathom.exec.types import Mode, OrderIntent, PositionView
+from fathom.ledger.positions import unrealized_pnl
+from fathom.portfolio.sizer import TargetPosition
+
+
+def order_from_target(
+    target: TargetPosition,
+    position_qty: float,
+    *,
+    strategy: str,
+    lane: str,
+    venue: str,
+    symbol: str,
+    mode: Mode,
+    signal_key: str,
+    quote_age_s: float = 0.0,
+    meta: dict[str, Any] | None = None,
+) -> OrderIntent | None:
+    """Buy or sell only the gap between the target quantity and the open quantity."""
+    delta = target.qty - position_qty
+    if abs(delta) <= 1e-12 or target.limit_price <= 0:
+        return None
+    side = "buy" if delta > 0 else "sell"
+    qty = abs(delta)
+    payload = dict(meta or {})
+    if target.event_key:
+        payload["event_key"] = target.event_key
+    return OrderIntent(
+        strategy=strategy,
+        lane=lane,  # type: ignore[arg-type]
+        venue=venue,
+        symbol_or_market=symbol,
+        side=side,
+        qty=qty,
+        limit_price=target.limit_price,
+        notional_usd=qty * target.limit_price,
+        mode=mode,
+        client_order_id=client_order_id(strategy, signal_key),
+        signal_key=signal_key,
+        quote_age_s=quote_age_s,
+        meta=payload,
+    )
+
+
+def submit_intent(
+    engine: Any,
+    intent: OrderIntent,
+    signal: Any,
+    mode: Mode,
+    controls: Any,
+    repos: Any,
+) -> dict[str, Any]:
+    """Order state machine: pending commit, venue call, then fill or reject commit."""
+    from fathom.exec.adapters.binance_live import BinanceLiveAdapter
+    from fathom.exec.risk_gate import check as risk_check
+    from fathom.exec.types import ExecControls
+
+    existing = repos.find_exec_order_by_client_id(engine.conn, intent.client_order_id)
+    if existing:
+        return {
+            "status": "duplicate",
+            "order_id": existing["id"],
+            "client_order_id": intent.client_order_id,
+        }
+
+    positions = engine._positions(signal.strategy, mode)
+    today_pnl = repos.today_exec_pnl(engine.conn, signal.strategy, mode)
+    marks = {intent.symbol_or_market: intent.limit_price}
+    extra_marks = intent.meta.get("marks") if isinstance(intent.meta.get("marks"), dict) else {}
+    for key, value in extra_marks.items():
+        marks[str(key)] = float(value)
+    today_pnl += unrealized_pnl(positions, marks)
+    last_age = repos.last_order_age_seconds(
+        engine.conn, signal.strategy, signal.symbol_or_market, mode
+    )
+    max_event = None
+    if intent.meta.get("event_key"):
+        max_event = controls.bankroll_usd * engine.settings.max_unresolved_exposure_pct
+    gate_controls = controls
+    if controls.mode != mode:
+        gate_controls = ExecControls(
+            strategy=controls.strategy,
+            lane=controls.lane,
+            mode=mode,
+            halted=controls.halted,
+            halt_reason=controls.halt_reason,
+            daily_loss_limit_usd=controls.daily_loss_limit_usd,
+            max_order_usd=controls.max_order_usd,
+            max_open_positions=controls.max_open_positions,
+            bankroll_usd=controls.bankroll_usd,
+            symbol_whitelist=controls.symbol_whitelist,
+            cooldown_seconds=controls.cooldown_seconds,
+        )
+    decision = risk_check(
+        intent,
+        max_event_usd=max_event,
+        controls=gate_controls,
+        positions=positions,
+        today_pnl=today_pnl,
+        last_order_age_s=last_age,
+    )
+    signal_json = {"signal_key": signal.signal_key, **signal.meta}
+    if not decision.ok:
+        order_id = repos.insert_exec_order(
+            engine.conn,
+            client_order_id=intent.client_order_id,
+            strategy=intent.strategy,
+            lane=intent.lane,
+            venue=intent.venue,
+            symbol_or_market=intent.symbol_or_market,
+            side=intent.side,
+            qty=intent.qty,
+            limit_price=intent.limit_price,
+            notional_usd=intent.notional_usd,
+            mode=mode,
+            status="rejected",
+            reject_reason=decision.reason,
+            signal_json=signal_json,
+            strategy_version=str(signal.meta.get("strategy_version") or ""),
+        )
+        if decision.reason == "daily_loss_limit":
+            repos.halt_exec_strategy(engine.conn, signal.strategy, reason="daily_loss_limit")
+        engine.conn.commit()
+        return {"status": "rejected", "reason": decision.reason, "order_id": order_id}
+
+    order_id = repos.insert_exec_order(
+        engine.conn,
+        client_order_id=intent.client_order_id,
+        strategy=intent.strategy,
+        lane=intent.lane,
+        venue=intent.venue,
+        symbol_or_market=intent.symbol_or_market,
+        side=intent.side,
+        qty=intent.qty,
+        limit_price=intent.limit_price,
+        notional_usd=intent.notional_usd,
+        mode=mode,
+        status="pending",
+        signal_json=signal_json,
+        strategy_version=str(signal.meta.get("strategy_version") or ""),
+    )
+    engine.conn.commit()
+
+    if mode == "live":
+        if engine.live is None:
+            engine.live = BinanceLiveAdapter(engine.settings)
+        result = engine.live.place(intent)
+    else:
+        result = engine.paper.place(intent)
+
+    if result.status == "rejected":
+        repos.update_exec_order_status(
+            engine.conn,
+            order_id,
+            status="rejected",
+            reject_reason=result.reject_reason,
+            fill_model=result.fill_model or None,
+            quote_snapshot=(result.raw or {}).get("quote_snapshot"),
+        )
+        engine.conn.commit()
+        return {"status": "rejected", "reason": result.reject_reason, "order_id": order_id}
+
+    db_status = result.status if result.status in ("filled", "partial") else "submitted"
+    repos.update_exec_order_status(
+        engine.conn,
+        order_id,
+        status=db_status,
+        venue_order_id=result.venue_order_id,
+        filled_qty=result.qty,
+        fill_model=result.fill_model or None,
+        quote_snapshot=(result.raw or {}).get("quote_snapshot"),
+    )
+    if result.status in ("filled", "partial") and result.qty > 0:
+        fill_realized = engine._apply_fill_to_position(
+            strategy=signal.strategy,
+            lane=signal.lane,
+            symbol=signal.symbol_or_market,
+            mode=mode,
+            side=signal.side,
+            qty=result.qty,
+            price=result.price,
+            fee_usd=result.fee_usd,
+        )
+        repos.insert_exec_fill(
+            engine.conn,
+            order_id=order_id,
+            price=result.price,
+            qty=result.qty,
+            fee_usd=result.fee_usd,
+            slippage_usd=result.slippage_usd,
+            mode=mode,
+            venue_fill_id=result.venue_fill_id,
+            realized_pnl_usd=fill_realized,
+        )
+    engine.conn.commit()
+    return {
+        "status": result.status,
+        "order_id": order_id,
+        "mode": mode,
+        "price": result.price,
+        "qty": result.qty,
+        "fill_model": result.fill_model,
+    }
+
+
+def position_qty(positions: list[PositionView], symbol: str) -> float:
+    for pos in positions:
+        if pos.symbol_or_market == symbol and pos.qty > 0:
+            return pos.qty
+    return 0.0

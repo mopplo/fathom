@@ -271,6 +271,10 @@ def finish_job_run(
 
 
 def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
+    """Delete old market_snapshots that nothing references.
+
+    quote_history and kline_history are not touched.
+    """
     row = conn.execute(
         """
         WITH deleted AS (
@@ -694,38 +698,73 @@ def insert_exec_order(
     reject_reason: str = "",
     signal_json: dict[str, Any] | None = None,
     venue_order_id: str | None = None,
+    strategy_version: str | None = None,
 ) -> int:
+    columns = _exec_order_columns(conn)
+    fields = [
+        "client_order_id",
+        "strategy",
+        "lane",
+        "venue",
+        "symbol_or_market",
+        "side",
+        "qty",
+        "limit_price",
+        "notional_usd",
+        "mode",
+        "status",
+        "reject_reason",
+        "signal_json",
+        "venue_order_id",
+    ]
+    if strategy_version is not None and "strategy_version" in columns:
+        fields.append("strategy_version")
+    payload = {
+        "client_order_id": client_order_id,
+        "strategy": strategy,
+        "lane": lane,
+        "venue": venue,
+        "symbol_or_market": symbol_or_market,
+        "side": side,
+        "qty": qty,
+        "limit_price": limit_price,
+        "notional_usd": notional_usd,
+        "mode": mode,
+        "status": status,
+        "reject_reason": reject_reason,
+        "signal_json": json.dumps(signal_json or {}),
+        "venue_order_id": venue_order_id,
+        "strategy_version": strategy_version or "",
+    }
+    col_sql = ", ".join(fields)
+    val_sql = ", ".join(
+        f"%({name})s::jsonb" if name == "signal_json" else f"%({name})s" for name in fields
+    )
     row = conn.execute(
-        """
-        INSERT INTO exec_orders (
-          client_order_id, strategy, lane, venue, symbol_or_market, side, qty, limit_price,
-          notional_usd, mode, status, reject_reason, signal_json, venue_order_id
-        ) VALUES (
-          %(client_order_id)s, %(strategy)s, %(lane)s, %(venue)s, %(symbol_or_market)s,
-          %(side)s, %(qty)s, %(limit_price)s, %(notional_usd)s, %(mode)s, %(status)s,
-          %(reject_reason)s, %(signal_json)s::jsonb, %(venue_order_id)s
-        )
-        RETURNING id
-        """,
-        {
-            "client_order_id": client_order_id,
-            "strategy": strategy,
-            "lane": lane,
-            "venue": venue,
-            "symbol_or_market": symbol_or_market,
-            "side": side,
-            "qty": qty,
-            "limit_price": limit_price,
-            "notional_usd": notional_usd,
-            "mode": mode,
-            "status": status,
-            "reject_reason": reject_reason,
-            "signal_json": json.dumps(signal_json or {}),
-            "venue_order_id": venue_order_id,
-        },
+        f"INSERT INTO exec_orders ({col_sql}) VALUES ({val_sql}) RETURNING id",
+        payload,
     ).fetchone()
     assert row is not None
     return int(row["id"])
+
+
+def _exec_order_columns(conn: psycopg.Connection) -> set[str]:
+    cache = getattr(conn, "_fathom_exec_order_columns", None)
+    if isinstance(cache, set):
+        return cache
+    rows = conn.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'exec_orders'
+        """
+    ).fetchall()
+    found = {str(row["column_name"]) for row in rows}
+    try:
+        conn._fathom_exec_order_columns = found  # type: ignore[attr-defined]
+    except Exception:
+        pass
+    return found
 
 
 def update_exec_order_status(
@@ -735,23 +774,147 @@ def update_exec_order_status(
     status: str,
     reject_reason: str = "",
     venue_order_id: str | None = None,
+    filled_qty: float | None = None,
+    fill_model: str | None = None,
+    quote_snapshot: dict[str, Any] | None = None,
 ) -> None:
+    columns = _exec_order_columns(conn)
+    db_status = status
+    if status == "partial" and "filled_qty" not in columns:
+        db_status = "submitted"
+    sets = [
+        "status = %(status)s",
+        "reject_reason = %(reject_reason)s",
+        "venue_order_id = COALESCE(%(venue_order_id)s, venue_order_id)",
+        "updated_at = NOW()",
+    ]
+    params: dict[str, Any] = {
+        "id": order_id,
+        "status": db_status,
+        "reject_reason": reject_reason,
+        "venue_order_id": venue_order_id,
+    }
+    if filled_qty is not None and "filled_qty" in columns:
+        sets.append("filled_qty = %(filled_qty)s")
+        params["filled_qty"] = filled_qty
+    if fill_model and "fill_model" in columns:
+        sets.append("fill_model = %(fill_model)s")
+        params["fill_model"] = fill_model
+    if quote_snapshot is not None and "quote_snapshot" in columns:
+        sets.append("quote_snapshot = %(quote_snapshot)s::jsonb")
+        params["quote_snapshot"] = json.dumps(quote_snapshot)
+    if db_status in ("submitted", "partial", "filled") and "submitted_at" in columns:
+        sets.append("submitted_at = COALESCE(submitted_at, NOW())")
     conn.execute(
+        f"UPDATE exec_orders SET {', '.join(sets)} WHERE id = %(id)s",
+        params,
+    )
+
+
+def list_fills_for_derive(conn: psycopg.Connection) -> list[dict[str, Any]]:
+    manual_sql = """
+        SELECT
+          COALESCE(f.strategy, o.strategy) AS strategy,
+          COALESCE(f.lane, o.lane) AS lane,
+          COALESCE(f.symbol_or_market, o.symbol_or_market) AS symbol,
+          f.mode,
+          COALESCE(f.side, o.side) AS side,
+          f.qty, f.price, f.fee_usd
+        FROM exec_fills f
+        LEFT JOIN exec_orders o ON o.id = f.order_id
+        ORDER BY f.id
+    """
+    order_sql = """
+        SELECT o.strategy, o.lane, o.symbol_or_market AS symbol, f.mode, o.side,
+               f.qty, f.price, f.fee_usd
+        FROM exec_fills f
+        JOIN exec_orders o ON o.id = f.order_id
+        ORDER BY f.id
+    """
+    try:
+        return list(conn.execute(manual_sql).fetchall())
+    except Exception:
+        conn.rollback()
+        return list(conn.execute(order_sql).fetchall())
+
+
+def insert_equity_snapshot(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    mode: str,
+    cash: float,
+    mtm_value: float,
+    realized: float,
+    unrealized: float,
+) -> int:
+    row = conn.execute(
         """
-        UPDATE exec_orders
-        SET status = %(status)s,
-            reject_reason = %(reject_reason)s,
-            venue_order_id = COALESCE(%(venue_order_id)s, venue_order_id),
-            updated_at = NOW()
-        WHERE id = %(id)s
+        INSERT INTO equity_snapshots (strategy, mode, cash, mtm_value, realized, unrealized)
+        VALUES (%(strategy)s, %(mode)s, %(cash)s, %(mtm)s, %(realized)s, %(unrealized)s)
+        RETURNING id
         """,
         {
-            "id": order_id,
-            "status": status,
-            "reject_reason": reject_reason,
-            "venue_order_id": venue_order_id,
+            "strategy": strategy,
+            "mode": mode,
+            "cash": cash,
+            "mtm": mtm_value,
+            "realized": realized,
+            "unrealized": unrealized,
         },
-    )
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def import_manual_trades(conn: psycopg.Connection) -> int:
+    """Copy unsettled board trades into exec_fills. No-op until the ledger migration exists."""
+    try:
+        rows = conn.execute(
+            """
+            SELECT t.*
+            FROM trades t
+            WHERE NOT EXISTS (
+              SELECT 1 FROM exec_fills f
+              WHERE f.venue_fill_id = 'trade:' || t.id::text
+            )
+            ORDER BY t.id
+            """
+        ).fetchall()
+    except Exception:
+        conn.rollback()
+        return 0
+    inserted = 0
+    for trade in rows:
+        raw_side = str(trade["side"]).lower()
+        side = "buy" if raw_side in ("buy", "yes", "long") else "sell"
+        try:
+            conn.execute(
+                """
+                INSERT INTO exec_fills (
+                  order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id,
+                  realized_pnl_usd, source, strategy, lane, symbol_or_market, side
+                ) VALUES (
+                  NULL, %(price)s, %(qty)s, %(fee)s, 0, 'paper', %(fill_id)s,
+                  %(realized)s, 'manual', %(strategy)s, 'PRED', %(symbol)s, %(side)s
+                )
+                """,
+                {
+                    "price": trade["price"],
+                    "qty": trade["qty"],
+                    "fee": trade["fee_usd"],
+                    "fill_id": f"trade:{trade['id']}",
+                    "realized": -float(trade["fee_usd"] or 0) if side == "buy" else None,
+                    "strategy": trade["strategy"],
+                    "symbol": trade["market_id"],
+                    "side": side,
+                },
+            )
+            inserted += 1
+        except Exception:
+            conn.rollback()
+            return inserted
+    return inserted
 
 
 def insert_exec_fill(
@@ -980,4 +1143,98 @@ def settle_pred_exec_positions(
         )
         n += 1
     return n
+
+
+def latest_backtest_report(conn: psycopg.Connection, strategy: str) -> dict[str, Any] | None:
+    try:
+        conn.execute("SAVEPOINT fathom_backtest_report")
+        row = conn.execute(
+            """
+            SELECT report FROM backtest_runs
+            WHERE strategy = %s
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (strategy,),
+        ).fetchone()
+        conn.execute("RELEASE SAVEPOINT fathom_backtest_report")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_backtest_report")
+        except Exception:
+            conn.rollback()
+        return None
+    if not row:
+        return None
+    report = row["report"]
+    return dict(report) if isinstance(report, dict) else None
+
+
+def load_kline_history(
+    conn: psycopg.Connection,
+    *,
+    instrument: str,
+    interval: str,
+    start: datetime,
+    end: datetime,
+) -> list[dict[str, Any]]:
+    try:
+        return list(
+            conn.execute(
+                """
+                SELECT open_time, close_time, close
+                FROM kline_history
+                WHERE instrument = %(instrument)s AND interval = %(interval)s
+                  AND close_time >= %(start)s AND close_time <= %(end)s
+                ORDER BY open_time
+                """,
+                {
+                    "instrument": instrument,
+                    "interval": interval,
+                    "start": start,
+                    "end": end,
+                },
+            ).fetchall()
+        )
+    except Exception:
+        conn.rollback()
+        return []
+
+
+def insert_backtest_run(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    strategy_version: str,
+    started_at: datetime,
+    finished_at: datetime,
+    params: dict[str, Any],
+    report: dict[str, Any],
+) -> int | None:
+    try:
+        row = conn.execute(
+            """
+            INSERT INTO backtest_runs (
+              strategy, strategy_version, started_at, finished_at, params, report
+            ) VALUES (
+              %(strategy)s, %(version)s, %(started)s, %(finished)s,
+              %(params)s::jsonb, %(report)s::jsonb
+            )
+            RETURNING id
+            """,
+            {
+                "strategy": strategy,
+                "version": strategy_version,
+                "started": started_at,
+                "finished": finished_at,
+                "params": json.dumps(params),
+                "report": json.dumps(report),
+            },
+        ).fetchone()
+    except Exception:
+        conn.rollback()
+        return None
+    if row is None:
+        return None
+    return int(row["id"])
 

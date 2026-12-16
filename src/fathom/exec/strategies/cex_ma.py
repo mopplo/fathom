@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any, Literal
 
 from fathom.adapters.cex_spot import CexSpotAdapter
 from fathom.core.config import Settings
 from fathom.exec.types import Signal
+from fathom.portfolio.sizer import size_target_weight
+from fathom.strategy.clock import SystemClock
+from fathom.strategy.context import EmptyFeatures, StrategyContext
+from fathom.strategy.marketdata import LiveMarketData
+from fathom.strategy.registry import version_for
+from fathom.strategy.view import View
 
 Side = Literal["flat", "long"]
 
@@ -44,6 +51,128 @@ def ma_crossover_target(
     return None
 
 
+class CexMaStrategy:
+    """Moving-average crossover. Reads only closed bars from the data view."""
+
+    name = "cex_ma_paper"
+    version = "v0.1.0"
+    lane = "CRYPTO"
+    cadence = timedelta(hours=1)
+
+    def __init__(
+        self,
+        symbols: list[str],
+        *,
+        fast: int,
+        slow: int,
+        interval: str = "1h",
+    ) -> None:
+        self.symbols = symbols
+        self.fast = fast
+        self.slow = slow
+        self.interval = interval
+
+    def on_tick(self, ctx: StrategyContext) -> list[View]:
+        limit = max(self.slow + 5, 60)
+        out: list[View] = []
+        for symbol in self.symbols:
+            closes = ctx.data.closes(symbol, self.interval, limit, ctx.now)
+            crossed = ma_crossover_target(closes, fast=self.fast, slow=self.slow)
+            if crossed is None:
+                continue
+            target, price = crossed
+            out.append(
+                View(
+                    instrument=f"binance:{symbol}",
+                    kind="target_weight",
+                    value=1.0 if target == "long" else 0.0,
+                    confidence=1.0,
+                    event_key=symbol,
+                    meta={
+                        "symbol": symbol,
+                        "price": price,
+                        "bar_count": len(closes),
+                        "target": target,
+                        "strategy_version": version_for(self.name),
+                    },
+                )
+            )
+        return out
+
+
+def _views_to_signals(
+    views: list[View],
+    positions: dict[str, dict[str, Any]],
+    *,
+    sleeve_usd: float,
+) -> list[Signal]:
+    out: list[Signal] = []
+    for view in views:
+        if view.kind != "target_weight":
+            continue
+        symbol = str(view.meta["symbol"])
+        price = float(view.meta["price"])
+        bar_count = int(view.meta["bar_count"])
+        target: Side = "long" if view.value > 0 else "flat"
+        pos = positions.get(symbol) or {}
+        qty_open = float(pos.get("qty") or 0)
+        current: Side = "long" if qty_open > 0 else "flat"
+        if target == current:
+            continue
+        sized = size_target_weight(
+            view,
+            price=price,
+            volatility=view.meta.get("volatility"),
+            sleeve_usd=sleeve_usd,
+            vol_target=float(view.meta.get("vol_target") or 0.0),
+        )
+        notional = sized.notional_usd
+        if target == "long":
+            qty = sized.qty
+            out.append(
+                Signal(
+                    strategy="cex_ma_paper",
+                    lane="CRYPTO",
+                    venue="cex_spot",
+                    symbol_or_market=symbol,
+                    target="long",
+                    side="buy",
+                    price=price,
+                    qty=qty,
+                    notional_usd=notional,
+                    signal_key=f"cex_ma:{symbol}:long:{bar_count}:{price:.4f}",
+                    quote_age_s=0.0,
+                    meta={
+                        "bar_count": bar_count,
+                        "event_key": view.event_key,
+                        "strategy_version": view.meta.get("strategy_version", ""),
+                    },
+                )
+            )
+        elif qty_open > 0:
+            out.append(
+                Signal(
+                    strategy="cex_ma_paper",
+                    lane="CRYPTO",
+                    venue="cex_spot",
+                    symbol_or_market=symbol,
+                    target="flat",
+                    side="sell",
+                    price=price,
+                    qty=qty_open,
+                    notional_usd=qty_open * price,
+                    signal_key=f"cex_ma:{symbol}:flat:{bar_count}:{price:.4f}",
+                    quote_age_s=0.0,
+                    meta={
+                        "bar_count": bar_count,
+                        "event_key": view.event_key,
+                        "strategy_version": view.meta.get("strategy_version", ""),
+                    },
+                )
+            )
+    return out
+
+
 def collect_cex_ma_signals(
     *,
     settings: Settings,
@@ -53,63 +182,21 @@ def collect_cex_ma_signals(
     owns = adapter is None
     ad = adapter or CexSpotAdapter(settings)
     positions = positions or {}
-    out: list[Signal] = []
     try:
-        for symbol in settings.paper_symbol_list:
-            klines = ad.get_klines(
-                symbol, interval="1h", limit=max(settings.paper_ma_slow + 5, 60)
-            )
-            closes = [float(row[4]) for row in klines]
-            crossed = ma_crossover_target(
-                closes, fast=settings.paper_ma_fast, slow=settings.paper_ma_slow
-            )
-            if crossed is None:
-                continue
-            target, price = crossed
-            pos = positions.get(symbol) or {}
-            qty_open = float(pos.get("qty") or 0)
-            current: Side = "long" if qty_open > 0 else "flat"
-            if target == current:
-                continue
-            if target == "long":
-                notional = settings.paper_notional_usd
-                qty = notional / price if price else 0.0
-                out.append(
-                    Signal(
-                        strategy="cex_ma_paper",
-                        lane="CRYPTO",
-                        venue="cex_spot",
-                        symbol_or_market=symbol,
-                        target="long",
-                        side="buy",
-                        price=price,
-                        qty=qty,
-                        notional_usd=notional,
-                        signal_key=f"cex_ma:{symbol}:long:{len(closes)}:{price:.4f}",
-                        quote_age_s=0.0,
-                        meta={"bar_count": len(closes)},
-                    )
-                )
-            else:
-                if qty_open <= 0:
-                    continue
-                out.append(
-                    Signal(
-                        strategy="cex_ma_paper",
-                        lane="CRYPTO",
-                        venue="cex_spot",
-                        symbol_or_market=symbol,
-                        target="flat",
-                        side="sell",
-                        price=price,
-                        qty=qty_open,
-                        notional_usd=qty_open * price,
-                        signal_key=f"cex_ma:{symbol}:flat:{len(closes)}:{price:.4f}",
-                        quote_age_s=0.0,
-                        meta={"bar_count": len(closes)},
-                    )
-                )
+        strategy = CexMaStrategy(
+            list(settings.paper_symbol_list),
+            fast=settings.paper_ma_fast,
+            slow=settings.paper_ma_slow,
+        )
+        ctx = StrategyContext(
+            now=SystemClock().now(),
+            data=LiveMarketData(cex=ad),
+            positions={},
+            features=EmptyFeatures(),
+        )
+        views = strategy.on_tick(ctx)
+        return _views_to_signals(views, positions, sleeve_usd=settings.paper_notional_usd)
     finally:
         if owns:
             ad.close()
-    return out
+

@@ -29,9 +29,9 @@ def _signal(**kwargs) -> Signal:
 
 
 def _engine(monkeypatch, fake: FakeRepos, conn: FakeConn | None = None) -> ExecutionEngine:
-    monkeypatch.setattr("fathom.exec.engine.repos", fake)
+    del monkeypatch
     settings = Settings.model_validate({})
-    return ExecutionEngine(conn or FakeConn(), settings, paper=PaperAdapter(settings))
+    return ExecutionEngine(conn or FakeConn(), settings, paper=PaperAdapter(settings), store=fake)
 
 
 def test_mode_off_ignores_force_paper(monkeypatch):
@@ -122,10 +122,76 @@ def test_pending_committed_before_venue_failure(monkeypatch):
         "cooldown_seconds": 0,
     }
     conn = FakeConn()
-    monkeypatch.setattr("fathom.exec.engine.repos", fake)
     settings = Settings.model_validate({})
-    engine = ExecutionEngine(conn, settings, paper=_BoomAdapter())  # type: ignore[arg-type]
+    engine = ExecutionEngine(conn, settings, paper=_BoomAdapter(), store=fake)  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="venue down"):
         engine.process_signal(_signal())
     assert conn.commits >= 1
     assert fake.orders[0]["status"] == "pending"
+
+
+def test_open_loss_blocks_new_buys(monkeypatch):
+    fake = FakeRepos()
+    fake.controls["cex_ma_paper"] = {
+        "strategy": "cex_ma_paper",
+        "lane": "CRYPTO",
+        "mode": "paper",
+        "halted": False,
+        "halt_reason": "",
+        "daily_loss_limit_usd": 5.0,
+        "max_order_usd": 50.0,
+        "max_open_positions": 3,
+        "bankroll_usd": 100.0,
+        "symbol_whitelist": "BTCUSDT,ETHUSDT",
+        "cooldown_seconds": 0,
+    }
+    fake.positions[("cex_ma_paper", "ETHUSDT", "paper")] = {
+        "strategy": "cex_ma_paper",
+        "lane": "CRYPTO",
+        "symbol_or_market": "ETHUSDT",
+        "mode": "paper",
+        "side": "long",
+        "qty": 1.0,
+        "avg_price": 100.0,
+        "realized_pnl_usd": 0.0,
+    }
+    engine = _engine(monkeypatch, fake)
+    result = engine.process_signal(
+        _signal(meta={"marks": {"ETHUSDT": 90}}, signal_key="cex_ma:BTCUSDT:long:2")
+    )
+    assert result["status"] == "rejected"
+    assert result["reason"] == "daily_loss_limit"
+    assert fake.controls["cex_ma_paper"]["halted"]
+
+
+def test_book_partial_fill_updates_position_with_filled_qty(monkeypatch):
+    fake = FakeRepos()
+    fake.controls["cex_ma_paper"] = {
+        "strategy": "cex_ma_paper",
+        "lane": "CRYPTO",
+        "mode": "paper",
+        "halted": False,
+        "halt_reason": "",
+        "daily_loss_limit_usd": 5.0,
+        "max_order_usd": 50.0,
+        "max_open_positions": 3,
+        "bankroll_usd": 100.0,
+        "symbol_whitelist": "BTCUSDT,ETHUSDT",
+        "cooldown_seconds": 0,
+    }
+    engine = _engine(monkeypatch, fake)
+    result = engine.process_signal(
+        _signal(
+            qty=2,
+            price=100,
+            notional_usd=50,
+            meta={"book": {"asks": [[100, 0.4]], "bids": [[99, 1]]}},
+        )
+    )
+    assert result["status"] == "partial"
+    assert result["fill_model"] == "book"
+    assert result["qty"] == pytest.approx(0.4)
+    pos = fake.positions[("cex_ma_paper", "BTCUSDT", "paper")]
+    assert pos["qty"] == pytest.approx(0.4)
+    assert fake.orders[-1]["status"] == "partial"
+    assert fake.orders[-1]["quote_snapshot"]["model"] == "book"

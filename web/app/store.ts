@@ -9,7 +9,7 @@ import type {
 } from "./api";
 import { liveEdge } from "./lib/edge";
 
-export type Lane = "OVERVIEW" | "PRED" | "CRYPTO" | "CHAIN";
+export type Lane = "OVERVIEW" | "PRED" | "CRYPTO" | "CHAIN" | "STRATEGIES";
 export type ConnState = "LIVE" | "RECONNECTING" | "STALE" | "OFF";
 export type DrawerId = "journal" | "calibration" | "llm" | "fill" | "keys" | "exec" | null;
 export type TapeFilter = "ALL" | "EXEC";
