@@ -1,27 +1,32 @@
 # Fathom
 
-Multi-market research and paper-validation system.  
-**v0** runs on a free stack: GitHub Actions (compute) + Supabase (Postgres) + Cloudflare Worker (panel / Telegram webhook). No unattended live trading.
+Multi-market research and **automated paper / micro-live** execution OS.  
+Runs on a free stack: GitHub Actions (scan/settle) + Supabase + Cloudflare Worker (board) + Fly/Oracle (`fathom-exec` loop with paper + CHAIN DexScreener scan). Live CRYPTO spot is gated and optional.
 
-## What v0 proves
+**v0.4 board:** Overview (pipeline heartbeats + funnel), PRED/CRYPTO/CHAIN inspectors (book/depth/sparklines), CHAIN via DexScreener.
 
-1. Rule filters produce a short Polymarket candidate list (mid-price band 0.15–0.85; lottery tickets excluded).
-2. OpenCode Go estimates probability `p` only on that shortlist (budget-capped).
+## What it proves
+
+1. Rule filters produce a short Polymarket candidate list (mid-price band 0.15–0.85).
+2. OpenCode Go estimates probability `p` on that shortlist (budget-capped).
 3. After settlement, **AI Brier vs market-price Brier** shows whether there is edge.
-4. Manual fills can be journaled.
-5. BTC/ETH spot paper trading (MA crossover) records fee-adjusted fills.
+4. **Execution layer (v0.3):** shared RiskGate + ledger (`exec_*`); paper for CRYPTO MA + PRED edge; optional CRYPTO micro-live behind a hard gate.
+5. Manual fills can still be journaled; CHAIN lane remains feed/execution-free in v0.3.
 
 ## Architecture
 
 ```text
-GitHub Actions cron  →  Python jobs (scan / cex_paper / settle)  →  Supabase
-Human  ↔  Cloudflare Worker (panel, fill form, Telegram webhook)  ↔  Supabase
+GitHub Actions cron  →  fathom-scan / fathom-exec (paper) / fathom-settle  →  Supabase
+Local/VPS            →  fathom-exec --live   (CRYPTO only, gated)
+Human  ↔  Cloudflare Worker board + Telegram  ↔  Supabase
+Browser  ↔  Polymarket CLOB WS + Binance vision WS (ticks)
 ```
 
 Docs:
 
-- Design: [docs/superpowers/specs/2026-12-07-fathom-v0-design.md](docs/superpowers/specs/2026-12-07-fathom-v0-design.md)
-- Implementation plan: [docs/superpowers/plans/2026-12-07-fathom-v0-implementation.md](docs/superpowers/plans/2026-12-07-fathom-v0-implementation.md)
+- v0.3 execution design: [docs/superpowers/specs/2026-12-14-fathom-v0.3-execution-design.md](docs/superpowers/specs/2026-12-14-fathom-v0.3-execution-design.md)
+- v0.3 plan: [docs/superpowers/plans/2026-12-14-fathom-v0.3-execution.md](docs/superpowers/plans/2026-12-14-fathom-v0.3-execution.md)
+- v0.2 board: [docs/superpowers/specs/2026-12-08-fathom-v0.2-geek-board-design.md](docs/superpowers/specs/2026-12-08-fathom-v0.2-geek-board-design.md)
 
 ## Local development
 
@@ -30,77 +35,108 @@ Docs:
 ```bash
 cp .env.example .env
 uv sync --extra dev
+# optional live deps:
+uv sync --extra dev --extra live
 uv run ruff check src tests
 uv run pytest -q
+# Integration tests (optional; skipped without this env):
+# FATHOM_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres uv run pytest -q
 ```
 
 Job CLIs (need `DATABASE_URL`):
 
 ```bash
 uv run fathom-scan
-uv run fathom-cex-paper
+uv run fathom-exec --mode paper --strategies cex_ma,pred_edge
+uv run fathom-cex-paper          # alias → cex_ma paper only
+uv run fathom-chain-scan         # DexScreener → chain_pairs / chain_signals
 uv run fathom-settle
 ```
+
+Apply migrations including `20261215000000_chain.sql` on Supabase before CHAIN lane works. Fly `--loop` runs chain_scan every `CHAIN_SCAN_SECONDS` (default 300) without stopping paper on failure.
 
 ### Database (Supabase)
 
 ```bash
-# Install Supabase CLI, then:
 supabase start
-supabase db reset   # applies supabase/migrations
+supabase db reset   # applies supabase/migrations including 20261214000000_exec.sql
 ```
 
-Point `DATABASE_URL` at the local Postgres URL printed by `supabase status` (often `postgresql://postgres:postgres@127.0.0.1:54322/postgres`).
-
-### Worker panel
+### Worker board
 
 ```bash
 cd web
 npm install
+npm run build
 npx wrangler dev
+# production:
+npm run deploy
 ```
 
-Set secrets for production:
+If Cloudflare Git builds this Worker: **Root directory** = `web`, Build = `npm run build`, Deploy = `npx wrangler deploy`.
+
+Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_ALLOWED_CHAT_IDS` (comma-separated; empty denies all bot commands), `FILL_FORM_TOKEN`.
+
+## Execution modes
+
+| Mode | Where | Strategies |
+|------|--------|------------|
+| `paper` (default) | GHA `exec_paper.yml` every 15m | `cex_ma`, `pred_edge` |
+| `live` | Local/VPS `fathom-exec --live --strategies cex_ma --loop` | CRYPTO only |
+| `off` / halt | Board `POST /api/controls` or Telegram `/pause` `/kill` | all |
+
+**Halt is reduce-only:** new buys are blocked; strategy sell/flatten signals still run so open positions can exit. Daily loss limit uses realized fill PnL (not cashflow).
+
+**Forecast cooldown:** `FORECAST_COOLDOWN_HOURS` (default 24) skips re-estimating a market that already has a recent forecast.
+
+**Live gate (all required):** `EXEC_LIVE_ENABLED=1`, DB `exec_controls.mode=live`, ≥14 days + ≥20 **closed** paper sells with positive paper PnL.
+
+**Micro-live defaults:** bankroll $100, max order $10 (lower `max_order_usd` in DB before going live), daily loss $5 (auto-halt), max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first.
+
+### Live / always-on runner (Fly or Oracle)
+
+Paper can stay on GHA. For a 7×24 tick loop (paper or live), deploy the Docker/systemd runner:
+
+- Guide: [docs/deploy-live-runner.md](docs/deploy-live-runner.md)
+- [`Dockerfile`](Dockerfile) + [`fly.toml`](fly.toml) (region `nrt`, `--ha=false`)
+- Oracle: [`deploy/oracle/fathom-exec.service`](deploy/oracle/fathom-exec.service)
+
+Quick Fly (paper loop first):
 
 ```bash
-cd web
-npx wrangler secret put SUPABASE_URL
-npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
-npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-npx wrangler secret put FILL_FORM_TOKEN
-npx wrangler deploy
+fly auth login
+fly secrets set DATABASE_URL="..." EXEC_LIVE_ENABLED=0 BINANCE_TESTNET=1
+fly deploy --ha=false
 ```
 
-Bind custom domain `fathom.mopplo.com` in the Cloudflare dashboard (Workers → Triggers → Custom Domains).
+Live CRYPTO checklist:
 
-Put **Cloudflare Access** in front of the panel routes. Exclude `/telegram/webhook` from Access and verify `X-Telegram-Bot-Api-Secret-Token` instead (already implemented).
+1. Paper ≥14 days with positive PnL in `exec_*`.
+2. Secrets: `BINANCE_API_KEY` / `SECRET`, `BINANCE_TESTNET=1`, `EXEC_LIVE_ENABLED=1`.
+3. SQL: `UPDATE exec_controls SET mode='live', max_order_usd=10 WHERE strategy='cex_ma_paper';`
+4. `EXEC_ARGS=--live --strategies cex_ma --loop` then redeploy / restart.
+5. Telegram `/kill` or board halt; only then flip `BINANCE_TESTNET=0` with tiny bankroll.
 
-## Production setup checklist
+Fly Free plan needs a **card** for always-on (~$5/mo credit); without it Machines stop after ~5 minutes.
 
-1. Create a Supabase project; run migrations (`supabase db push` or SQL editor with `supabase/migrations/20261207000000_init.sql`).
-2. Create Telegram bot; set webhook to `https://fathom.mopplo.com/telegram/webhook` with `secret_token`.
-3. Add GitHub secrets: `DATABASE_URL`, `OPENCODE_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
-   - For **GitHub Actions**, set `DATABASE_URL` to the Supabase **Session pooler** URI
-     (Dashboard → Connect → Connection pooling → Session mode), **not** the direct
-     `db.<ref>.supabase.co:5432` URL. Direct connections often resolve to IPv6 and
-     fail on Actions with `Network is unreachable`.
-   - Pooler user is usually `postgres.<project-ref>` and port **6543**.
-4. Optional repo variables: `BANKROLL_USD`, `LLM_DAILY_BUDGET_USD`, `CATEGORY_BLACKLIST`, `CEX_KLINES_BASE`,
-   `SCAN_TARGET_MARKETS` (default 40), `SCAN_MAX_PAGES` (default 5), `MAX_HOURS_TO_END` (default 2160 / 90 days).
-   Scan pages Gamma by volume/liquidity and only keeps markets already in the price band before filtering.
-5. Enable Actions workflows: `scan.yml`, `cex_paper.yml`, `settle.yml`.
-6. Deploy Worker; configure Access + custom domain.
+## Production checklist
 
-If `candidates` stays 0, check `job_runs.detail` reject counters (`reject_price_band`, `reject_hours`, …)
-and raise `SCAN_MAX_PAGES` or loosen `MAX_HOURS_TO_END` — do **not** drop `MIN_PRICE` to harvest lottery tickets.
+1. Supabase: apply all migrations (init + grants + exec + chain + `20261216000000_exec_fixes` + `20261216010000_scan_fixes`).
+2. GitHub secrets: `DATABASE_URL` (Session pooler), `OPENCODE_API_KEY` (OpenRouter or OpenCode key), Telegram vars.
+   - OpenRouter free models (default in `scan.yml`): repo **Variables**
+     `OPENCODE_GO_BASE=https://openrouter.ai/api/v1`,
+     `OPENCODE_CHAT_MODEL=openrouter/free` (or any `:free` model id),
+     `LLM_SKIP_TRIAGE=1`.
+3. Enable workflows: `scan.yml`, `exec_paper.yml`, `settle.yml` (`cex_paper.yml` remains as legacy alias).
+4. Deploy Worker; Cloudflare Access on panel; webhook secret on `/telegram/webhook`.
+5. Do **not** put Binance keys in GitHub Actions.
 
-## Security (v0)
+## Security
 
-- No exchange or wallet private keys.
-- Supabase service role key only in Worker secrets / CI secrets.
-- Fill form requires `FILL_FORM_TOKEN`.
-- LLM spend hard-capped per day via `llm_usage` + settings.
+- Live keys only on the machine running `--live`.
+- UI cannot set `mode=live` (CLI/SQL only).
+- Fill / controls require `FILL_FORM_TOKEN`.
+- LLM spend hard-capped via `llm_usage`.
 
 ## License
 

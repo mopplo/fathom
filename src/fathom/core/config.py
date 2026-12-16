@@ -12,6 +12,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         env_ignore_empty=True,
+        populate_by_name=True,
     )
 
     database_url: str = Field(
@@ -32,6 +33,9 @@ class Settings(BaseSettings):
         alias="CEX_KLINES_BASE",
     )
 
+    # LLM provider (OpenCode Go or OpenAI-compatible e.g. OpenRouter).
+    # Put OpenRouter key in OPENCODE_API_KEY; set OPENCODE_GO_BASE to
+    # https://openrouter.ai/api/v1 and OPENCODE_CHAT_MODEL to a free model.
     opencode_api_key: str = Field(default="", alias="OPENCODE_API_KEY")
     opencode_go_base: str = Field(
         default="https://opencode.ai/inference/go",
@@ -42,6 +46,10 @@ class Settings(BaseSettings):
     llm_daily_budget_usd: float = Field(default=2.0, alias="LLM_DAILY_BUDGET_USD")
     llm_max_estimates_per_run: int = Field(default=5, alias="LLM_MAX_ESTIMATES_PER_RUN")
     llm_user_agent: str = Field(default="fathom-research/0.1", alias="LLM_USER_AGENT")
+    # Skip OpenCode systemone triage (always estimate). Auto-on for OpenRouter.
+    llm_skip_triage: bool = Field(default=False, alias="LLM_SKIP_TRIAGE")
+    llm_http_referer: str = Field(default="https://fathom.mopplo.com", alias="LLM_HTTP_REFERER")
+    llm_app_title: str = Field(default="Fathom", alias="LLM_APP_TITLE")
 
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN")
     telegram_chat_id: str = Field(default="", alias="TELEGRAM_CHAT_ID")
@@ -67,6 +75,7 @@ class Settings(BaseSettings):
     scan_page_size: int = Field(default=100, alias="SCAN_PAGE_SIZE")
 
     snapshot_retention_days: int = Field(default=7, alias="SNAPSHOT_RETENTION_DAYS")
+    forecast_cooldown_hours: float = Field(default=24.0, alias="FORECAST_COOLDOWN_HOURS")
     strategy_polymarket: str = Field(default="polymarket_prob", alias="STRATEGY_POLYMARKET")
     strategy_cex_paper: str = Field(default="cex_ma_paper", alias="STRATEGY_CEX_PAPER")
     strategy_version: str = Field(default="v0.1.0", alias="STRATEGY_VERSION")
@@ -77,6 +86,26 @@ class Settings(BaseSettings):
     paper_ma_slow: int = Field(default=50, alias="PAPER_MA_SLOW")
     paper_symbols: str = Field(default="BTCUSDT,ETHUSDT", alias="PAPER_SYMBOLS")
     paper_notional_usd: float = Field(default=50.0, alias="PAPER_NOTIONAL_USD")
+
+    pred_edge_min: float = Field(default=0.08, alias="PRED_EDGE_MIN")
+    pred_edge_min_hours: float = Field(default=24.0, alias="PRED_EDGE_MIN_HOURS")
+    pred_edge_max_notional_usd: float = Field(default=25.0, alias="PRED_EDGE_MAX_NOTIONAL_USD")
+
+    exec_live_enabled: bool = Field(default=False, alias="EXEC_LIVE_ENABLED")
+    exec_live_min_paper_days: int = Field(default=14, alias="EXEC_LIVE_MIN_PAPER_DAYS")
+    exec_live_min_closed_trades: int = Field(default=20, alias="EXEC_LIVE_MIN_CLOSED_TRADES")
+    exec_live_max_order_usd: float = Field(default=10.0, alias="EXEC_LIVE_MAX_ORDER_USD")
+    exec_live_tick_seconds: int = Field(default=60, alias="EXEC_LIVE_TICK_SECONDS")
+
+    binance_api_key: str = Field(default="", alias="BINANCE_API_KEY")
+    binance_api_secret: str = Field(default="", alias="BINANCE_API_SECRET")
+    binance_testnet: bool = Field(default=True, alias="BINANCE_TESTNET")
+
+    chain_scan_seconds: int = Field(default=300, alias="CHAIN_SCAN_SECONDS")
+    chain_min_liquidity: float = Field(default=50_000.0, alias="CHAIN_MIN_LIQUIDITY")
+    chain_volume_spike_ratio: float = Field(default=3.0, alias="CHAIN_VOLUME_SPIKE_RATIO")
+    chain_price_move_m5_pct: float = Field(default=8.0, alias="CHAIN_PRICE_MOVE_M5_PCT")
+    chain_max_pairs: int = Field(default=80, alias="CHAIN_MAX_PAIRS")
 
     @property
     def blacklist_categories(self) -> set[str]:

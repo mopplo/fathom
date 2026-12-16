@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from html import escape
 from typing import Any
 
 import httpx
@@ -46,10 +47,10 @@ class TelegramNotifier:
             return None
         text = (
             f"<b>Fathom candidate</b>\n"
-            f"{question}\n"
+            f"{escape(question)}\n"
             f"p={p:.3f} m={m:.3f} size=${size_usd:.2f}\n"
-            f"risk: {risk_reason}\n"
-            f"{rationale[:500]}"
+            f"risk: {escape(risk_reason)}\n"
+            f"{escape(rationale[:500])}"
         )
         keyboard = {
             "inline_keyboard": [

@@ -1,0 +1,30 @@
+# Fathom exec runner on Fly Machines (worker, no HTTP).
+#
+#   fly auth login
+#   fly apps create fathom-exec --org personal
+#   fly secrets set DATABASE_URL="postgresql://..." 
+#   fly deploy --ha=false
+#
+# Free plan: add a card for always-on ($5/mo credit). Without a card,
+# Machines stop after ~5 minutes of continuous runtime.
+# Prefer non-US regions for Binance (nrt / sin / fra).
+
+app = "fathom-exec"
+primary_region = "nrt"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  BINANCE_TESTNET = "1"
+  EXEC_LIVE_ENABLED = "0"
+  # Safe default: paper loop. Switch to live via secrets (see docs/deploy-live-runner.md).
+  EXEC_ARGS = "--mode paper --strategies cex_ma,pred_edge --loop"
+
+[processes]
+  app = "sh -c 'exec fathom-exec $EXEC_ARGS'"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"
+  cpus = 1

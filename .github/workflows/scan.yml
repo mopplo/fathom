@@ -16,7 +16,11 @@ jobs:
       - name: Run Polymarket scan
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # OpenRouter key goes in OPENCODE_API_KEY; base/model via vars below.
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+          OPENCODE_GO_BASE: ${{ vars.OPENCODE_GO_BASE || 'https://openrouter.ai/api/v1' }}
+          OPENCODE_CHAT_MODEL: ${{ vars.OPENCODE_CHAT_MODEL || 'openrouter/free' }}
+          LLM_SKIP_TRIAGE: ${{ vars.LLM_SKIP_TRIAGE || '1' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BANKROLL_USD: ${{ vars.BANKROLL_USD || '500' }}
@@ -27,6 +31,7 @@ jobs:
           SCAN_MAX_PAGES: ${{ vars.SCAN_MAX_PAGES || '5' }}
           MIN_LIQUIDITY: ${{ vars.MIN_LIQUIDITY || '2000' }}
           MIN_VOLUME_24H: ${{ vars.MIN_VOLUME_24H || '1000' }}
+          FORECAST_COOLDOWN_HOURS: ${{ vars.FORECAST_COOLDOWN_HOURS || '24' }}
         run: |
           uv sync
           uv run fathom-scan

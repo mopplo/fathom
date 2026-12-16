@@ -16,10 +16,15 @@ dev = [
   "pytest>=8.3.0",
   "ruff>=0.9.0",
 ]
+live = [
+  "ccxt>=4.4.0",
+]
 
 [project.scripts]
 fathom-scan = "fathom.jobs.scan:main"
 fathom-cex-paper = "fathom.jobs.cex_paper:main"
+fathom-exec = "fathom.jobs.exec_job:main"
+fathom-chain-scan = "fathom.jobs.chain_scan:main"
 fathom-settle = "fathom.jobs.settle:main"
 
 [build-system]
@@ -28,7 +33,7 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 
 [tool.ruff]
 line-length = 100

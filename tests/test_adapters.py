@@ -124,6 +124,40 @@ def test_condition_id_not_fetched_via_path(monkeypatch):
     assert snap.yes_price == 0.42
 
 
+def test_resolution_missing_market_returns_none():
+    adapter = PolymarketAdapter(markets_payload=[])
+    assert adapter.resolution("0x" + "ab" * 16) is None
+
+
+def test_fetch_by_condition_id_retries_closed(monkeypatch):
+    calls: list[dict] = []
+
+    class FakeResp:
+        def __init__(self, data):
+            self._data = data
+            self.status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._data
+
+    class FakeClient:
+        def get(self, _url, params=None):
+            calls.append(dict(params or {}))
+            if (params or {}).get("closed") == "true":
+                return FakeResp([{"conditionId": "0xabc", "closed": True, "outcome": "yes"}])
+            return FakeResp([])
+
+    adapter = PolymarketAdapter()
+    monkeypatch.setattr(adapter, "_http", lambda: FakeClient())
+    row = adapter._fetch_by_condition_id("0xabc")
+    assert row["outcome"] == "yes"
+    assert calls[0].get("closed") is None
+    assert calls[1]["closed"] == "true"
+
+
 def test_cex_klines_fixture():
     klines = {
         "BTCUSDT": [[0, "0", "0", "0", "100", "0"] for _ in range(5)]

@@ -274,8 +274,10 @@ def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
     row = conn.execute(
         """
         WITH deleted AS (
-          DELETE FROM market_snapshots
-          WHERE captured_at < NOW() - (%s || ' days')::interval
+          DELETE FROM market_snapshots s
+          WHERE s.captured_at < NOW() - (%s || ' days')::interval
+            AND NOT EXISTS (SELECT 1 FROM candidates c WHERE c.snapshot_id = s.id)
+            AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.snapshot_id = s.id)
           RETURNING 1
         )
         SELECT COUNT(*) AS n FROM deleted
@@ -284,6 +286,67 @@ def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
     ).fetchone()
     assert row is not None
     return int(row["n"])
+
+
+def has_recent_forecast(
+    conn: psycopg.Connection, venue: str, market_id: str, hours: float
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1 FROM forecasts
+        WHERE venue = %s AND market_id = %s
+          AND created_at > NOW() - make_interval(secs => %s)
+        LIMIT 1
+        """,
+        (venue, market_id, hours * 3600.0),
+    ).fetchone()
+    return row is not None
+
+
+def list_unsettled_trade_markets(conn: psycopg.Connection) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        """
+        SELECT DISTINCT venue, market_id
+        FROM trades
+        WHERE settled = FALSE
+        ORDER BY venue, market_id
+        """
+    ).fetchall()
+    return list(rows)
+
+
+def settle_trades(
+    conn: psycopg.Connection, *, venue: str, market_id: str, outcome: str
+) -> int:
+    from fathom.settle.metrics import trade_pnl
+
+    rows = conn.execute(
+        """
+        SELECT id, side, price, qty, fee_usd
+        FROM trades
+        WHERE venue = %s AND market_id = %s AND settled = FALSE
+        """,
+        (venue, market_id),
+    ).fetchall()
+    n = 0
+    for row in rows:
+        pnl = trade_pnl(
+            str(row["side"]),
+            float(row["price"]),
+            float(row["qty"]),
+            float(row["fee_usd"] or 0),
+            outcome,
+        )
+        conn.execute(
+            """
+            UPDATE trades
+            SET settled = TRUE, pnl_usd = %s, settled_at = NOW()
+            WHERE id = %s
+            """,
+            (pnl, row["id"]),
+        )
+        n += 1
+    return n
 
 
 def list_unsettled_forecasts(conn: psycopg.Connection) -> list[dict[str, Any]]:
@@ -422,3 +485,499 @@ def update_decision_action(conn: psycopg.Connection, decision_id: int, action: s
         "UPDATE decisions SET action = %s, updated_at = NOW() WHERE id = %s",
         (action, decision_id),
     )
+
+
+# --- exec ledger ---
+
+
+def get_exec_controls(conn: psycopg.Connection, strategy: str) -> dict[str, Any] | None:
+    return conn.execute("SELECT * FROM exec_controls WHERE strategy = %s", (strategy,)).fetchone()
+
+
+def list_exec_controls(conn: psycopg.Connection) -> list[dict[str, Any]]:
+    return list(conn.execute("SELECT * FROM exec_controls ORDER BY strategy").fetchall())
+
+
+def upsert_exec_controls(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    lane: str,
+    mode: str = "paper",
+    halted: bool = False,
+    halt_reason: str = "",
+    daily_loss_limit_usd: float = 5.0,
+    max_order_usd: float = 10.0,
+    max_open_positions: int = 3,
+    bankroll_usd: float = 100.0,
+    symbol_whitelist: str = "BTCUSDT,ETHUSDT",
+    cooldown_seconds: int = 300,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO exec_controls (
+          strategy, lane, mode, halted, halt_reason, daily_loss_limit_usd, max_order_usd,
+          max_open_positions, bankroll_usd, symbol_whitelist, cooldown_seconds, updated_at
+        ) VALUES (
+          %(strategy)s, %(lane)s, %(mode)s, %(halted)s, %(halt_reason)s, %(daily_loss_limit_usd)s,
+          %(max_order_usd)s, %(max_open_positions)s, %(bankroll_usd)s, %(symbol_whitelist)s,
+          %(cooldown_seconds)s, NOW()
+        )
+        ON CONFLICT (strategy) DO UPDATE SET
+          lane = EXCLUDED.lane,
+          mode = EXCLUDED.mode,
+          halted = EXCLUDED.halted,
+          halt_reason = EXCLUDED.halt_reason,
+          daily_loss_limit_usd = EXCLUDED.daily_loss_limit_usd,
+          max_order_usd = EXCLUDED.max_order_usd,
+          max_open_positions = EXCLUDED.max_open_positions,
+          bankroll_usd = EXCLUDED.bankroll_usd,
+          symbol_whitelist = EXCLUDED.symbol_whitelist,
+          cooldown_seconds = EXCLUDED.cooldown_seconds,
+          updated_at = NOW()
+        """,
+        {
+            "strategy": strategy,
+            "lane": lane,
+            "mode": mode,
+            "halted": halted,
+            "halt_reason": halt_reason,
+            "daily_loss_limit_usd": daily_loss_limit_usd,
+            "max_order_usd": max_order_usd,
+            "max_open_positions": max_open_positions,
+            "bankroll_usd": bankroll_usd,
+            "symbol_whitelist": symbol_whitelist,
+            "cooldown_seconds": cooldown_seconds,
+        },
+    )
+
+
+def set_exec_mode(conn: psycopg.Connection, strategy: str, mode: str) -> None:
+    conn.execute(
+        "UPDATE exec_controls SET mode = %s, updated_at = NOW() WHERE strategy = %s",
+        (mode, strategy),
+    )
+
+
+def halt_exec_strategy(conn: psycopg.Connection, strategy: str, *, reason: str) -> None:
+    conn.execute(
+        """
+        UPDATE exec_controls
+        SET halted = TRUE, halt_reason = %s, updated_at = NOW()
+        WHERE strategy = %s
+        """,
+        (reason, strategy),
+    )
+
+
+def halt_all_exec(conn: psycopg.Connection, *, reason: str = "kill") -> int:
+    row = conn.execute(
+        """
+        WITH u AS (
+          UPDATE exec_controls
+          SET halted = TRUE, halt_reason = %s, updated_at = NOW()
+          RETURNING 1
+        )
+        SELECT COUNT(*) AS n FROM u
+        """,
+        (reason,),
+    ).fetchone()
+    assert row is not None
+    return int(row["n"])
+
+
+def resume_exec_strategy(conn: psycopg.Connection, strategy: str) -> None:
+    conn.execute(
+        """
+        UPDATE exec_controls
+        SET halted = FALSE, halt_reason = '', updated_at = NOW()
+        WHERE strategy = %s
+        """,
+        (strategy,),
+    )
+
+
+def get_exec_position(
+    conn: psycopg.Connection, strategy: str, symbol_or_market: str, mode: str
+) -> dict[str, Any] | None:
+    return conn.execute(
+        """
+        SELECT * FROM exec_positions
+        WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
+        """,
+        (strategy, symbol_or_market, mode),
+    ).fetchone()
+
+
+def list_exec_positions(
+    conn: psycopg.Connection, *, strategy: str | None = None, mode: str | None = None
+) -> list[dict[str, Any]]:
+    q = "SELECT * FROM exec_positions WHERE TRUE"
+    params: list[Any] = []
+    if strategy:
+        q += " AND strategy = %s"
+        params.append(strategy)
+    if mode:
+        q += " AND mode = %s"
+        params.append(mode)
+    q += " ORDER BY updated_at DESC"
+    return list(conn.execute(q, params).fetchall())
+
+
+def upsert_exec_position(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    lane: str,
+    symbol_or_market: str,
+    mode: str,
+    side: str,
+    qty: float,
+    avg_price: float,
+    realized_pnl_usd: float | None = None,
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO exec_positions (
+          strategy, lane, symbol_or_market, mode, side, qty, avg_price, realized_pnl_usd, updated_at
+        ) VALUES (
+          %(strategy)s, %(lane)s, %(symbol_or_market)s, %(mode)s, %(side)s, %(qty)s,
+          %(avg_price)s, COALESCE(%(realized_pnl_usd)s, 0), NOW()
+        )
+        ON CONFLICT (strategy, symbol_or_market, mode) DO UPDATE SET
+          side = EXCLUDED.side,
+          qty = EXCLUDED.qty,
+          avg_price = EXCLUDED.avg_price,
+          realized_pnl_usd = CASE
+            WHEN %(realized_pnl_usd)s IS NULL THEN exec_positions.realized_pnl_usd
+            ELSE EXCLUDED.realized_pnl_usd
+          END,
+          lane = EXCLUDED.lane,
+          updated_at = NOW()
+        """,
+        {
+            "strategy": strategy,
+            "lane": lane,
+            "symbol_or_market": symbol_or_market,
+            "mode": mode,
+            "side": side,
+            "qty": qty,
+            "avg_price": avg_price,
+            "realized_pnl_usd": realized_pnl_usd,
+        },
+    )
+
+
+def find_exec_order_by_client_id(
+    conn: psycopg.Connection, client_order_id: str
+) -> dict[str, Any] | None:
+    return conn.execute(
+        "SELECT * FROM exec_orders WHERE client_order_id = %s",
+        (client_order_id,),
+    ).fetchone()
+
+
+def insert_exec_order(
+    conn: psycopg.Connection,
+    *,
+    client_order_id: str,
+    strategy: str,
+    lane: str,
+    venue: str,
+    symbol_or_market: str,
+    side: str,
+    qty: float,
+    limit_price: float | None,
+    notional_usd: float,
+    mode: str,
+    status: str,
+    reject_reason: str = "",
+    signal_json: dict[str, Any] | None = None,
+    venue_order_id: str | None = None,
+) -> int:
+    row = conn.execute(
+        """
+        INSERT INTO exec_orders (
+          client_order_id, strategy, lane, venue, symbol_or_market, side, qty, limit_price,
+          notional_usd, mode, status, reject_reason, signal_json, venue_order_id
+        ) VALUES (
+          %(client_order_id)s, %(strategy)s, %(lane)s, %(venue)s, %(symbol_or_market)s,
+          %(side)s, %(qty)s, %(limit_price)s, %(notional_usd)s, %(mode)s, %(status)s,
+          %(reject_reason)s, %(signal_json)s::jsonb, %(venue_order_id)s
+        )
+        RETURNING id
+        """,
+        {
+            "client_order_id": client_order_id,
+            "strategy": strategy,
+            "lane": lane,
+            "venue": venue,
+            "symbol_or_market": symbol_or_market,
+            "side": side,
+            "qty": qty,
+            "limit_price": limit_price,
+            "notional_usd": notional_usd,
+            "mode": mode,
+            "status": status,
+            "reject_reason": reject_reason,
+            "signal_json": json.dumps(signal_json or {}),
+            "venue_order_id": venue_order_id,
+        },
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def update_exec_order_status(
+    conn: psycopg.Connection,
+    order_id: int,
+    *,
+    status: str,
+    reject_reason: str = "",
+    venue_order_id: str | None = None,
+) -> None:
+    conn.execute(
+        """
+        UPDATE exec_orders
+        SET status = %(status)s,
+            reject_reason = %(reject_reason)s,
+            venue_order_id = COALESCE(%(venue_order_id)s, venue_order_id),
+            updated_at = NOW()
+        WHERE id = %(id)s
+        """,
+        {
+            "id": order_id,
+            "status": status,
+            "reject_reason": reject_reason,
+            "venue_order_id": venue_order_id,
+        },
+    )
+
+
+def insert_exec_fill(
+    conn: psycopg.Connection,
+    *,
+    order_id: int,
+    price: float,
+    qty: float,
+    fee_usd: float,
+    slippage_usd: float,
+    mode: str,
+    venue_fill_id: str | None = None,
+    realized_pnl_usd: float | None = None,
+) -> int:
+    row = conn.execute(
+        """
+        INSERT INTO exec_fills
+          (order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id, realized_pnl_usd)
+        VALUES
+          (%(order_id)s, %(price)s, %(qty)s, %(fee_usd)s, %(slippage_usd)s, %(mode)s,
+           %(venue_fill_id)s, %(realized_pnl_usd)s)
+        RETURNING id
+        """,
+        {
+            "order_id": order_id,
+            "price": price,
+            "qty": qty,
+            "fee_usd": fee_usd,
+            "slippage_usd": slippage_usd,
+            "mode": mode,
+            "venue_fill_id": venue_fill_id,
+            "realized_pnl_usd": realized_pnl_usd,
+        },
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def today_exec_pnl(conn: psycopg.Connection, strategy: str, mode: str) -> float:
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(COALESCE(f.realized_pnl_usd, 0)), 0) AS pnl
+        FROM exec_fills f
+        JOIN exec_orders o ON o.id = f.order_id
+        WHERE o.strategy = %s AND o.mode = %s
+          AND f.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+                            AT TIME ZONE 'UTC'
+        """,
+        (strategy, mode),
+    ).fetchone()
+    assert row is not None
+    return float(row["pnl"])
+
+
+def last_order_age_seconds(
+    conn: psycopg.Connection, strategy: str, symbol_or_market: str, mode: str
+) -> float | None:
+    row = conn.execute(
+        """
+        SELECT EXTRACT(EPOCH FROM (NOW() - created_at)) AS age
+        FROM exec_orders
+        WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
+          AND status IN ('filled', 'submitted', 'pending')
+        ORDER BY created_at DESC
+        LIMIT 1
+        """,
+        (strategy, symbol_or_market, mode),
+    ).fetchone()
+    if not row or row["age"] is None:
+        return None
+    return float(row["age"])
+
+
+def count_exec_orders(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    mode: str,
+    statuses: tuple[str, ...] = ("pending", "submitted"),
+) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*)::int AS n FROM exec_orders
+        WHERE strategy = %s AND mode = %s AND status = ANY(%s)
+        """,
+        (strategy, mode, list(statuses)),
+    ).fetchone()
+    assert row is not None
+    return int(row["n"])
+
+
+def list_recent_exec_orders(conn: psycopg.Connection, *, limit: int = 50) -> list[dict[str, Any]]:
+    return list(
+        conn.execute(
+            "SELECT * FROM exec_orders ORDER BY created_at DESC LIMIT %s",
+            (limit,),
+        ).fetchall()
+    )
+
+
+def list_open_pred_exec_markets(conn: psycopg.Connection, strategy: str) -> set[str]:
+    rows = conn.execute(
+        """
+        SELECT symbol_or_market FROM exec_positions
+        WHERE strategy = %s AND mode = 'paper' AND qty > 0 AND lane = 'PRED'
+        """,
+        (strategy,),
+    ).fetchall()
+    return {str(r["symbol_or_market"]) for r in rows}
+
+
+def upsert_chain_pair(conn: psycopg.Connection, pair: dict[str, Any]) -> None:
+    conn.execute(
+        """
+        INSERT INTO chain_pairs (
+          chain_id, pair_address, base_symbol, quote_symbol, dex_id, url,
+          price_usd, liquidity_usd, volume_h1, volume_h24,
+          price_change_m5, price_change_h1, price_change_h24,
+          txns_h1_buys, txns_h1_sells, fdv, pair_created_at, updated_at
+        ) VALUES (
+          %(chain_id)s, %(pair_address)s, %(base_symbol)s, %(quote_symbol)s, %(dex_id)s, %(url)s,
+          %(price_usd)s, %(liquidity_usd)s, %(volume_h1)s, %(volume_h24)s,
+          %(price_change_m5)s, %(price_change_h1)s, %(price_change_h24)s,
+          %(txns_h1_buys)s, %(txns_h1_sells)s, %(fdv)s, %(pair_created_at)s, NOW()
+        )
+        ON CONFLICT (chain_id, pair_address) DO UPDATE SET
+          base_symbol = EXCLUDED.base_symbol,
+          quote_symbol = EXCLUDED.quote_symbol,
+          dex_id = EXCLUDED.dex_id,
+          url = EXCLUDED.url,
+          price_usd = EXCLUDED.price_usd,
+          liquidity_usd = EXCLUDED.liquidity_usd,
+          volume_h1 = EXCLUDED.volume_h1,
+          volume_h24 = EXCLUDED.volume_h24,
+          price_change_m5 = EXCLUDED.price_change_m5,
+          price_change_h1 = EXCLUDED.price_change_h1,
+          price_change_h24 = EXCLUDED.price_change_h24,
+          txns_h1_buys = EXCLUDED.txns_h1_buys,
+          txns_h1_sells = EXCLUDED.txns_h1_sells,
+          fdv = EXCLUDED.fdv,
+          pair_created_at = EXCLUDED.pair_created_at,
+          updated_at = NOW()
+        """,
+        {
+            "chain_id": pair["chain_id"],
+            "pair_address": pair["pair_address"],
+            "base_symbol": pair.get("base_symbol") or "",
+            "quote_symbol": pair.get("quote_symbol") or "",
+            "dex_id": pair.get("dex_id") or "",
+            "url": pair.get("url") or "",
+            "price_usd": pair.get("price_usd"),
+            "liquidity_usd": pair.get("liquidity_usd"),
+            "volume_h1": pair.get("volume_h1"),
+            "volume_h24": pair.get("volume_h24"),
+            "price_change_m5": pair.get("price_change_m5"),
+            "price_change_h1": pair.get("price_change_h1"),
+            "price_change_h24": pair.get("price_change_h24"),
+            "txns_h1_buys": pair.get("txns_h1_buys"),
+            "txns_h1_sells": pair.get("txns_h1_sells"),
+            "fdv": pair.get("fdv"),
+            "pair_created_at": pair.get("pair_created_at"),
+        },
+    )
+
+
+def insert_chain_signal(
+    conn: psycopg.Connection,
+    *,
+    chain_id: str,
+    pair_address: str,
+    kind: str,
+    score: float,
+    reason: str,
+    snapshot: dict[str, Any] | None = None,
+) -> int:
+    row = conn.execute(
+        """
+        INSERT INTO chain_signals
+          (pair_address, chain_id, kind, score, reason, snapshot)
+        VALUES
+          (%(pair_address)s, %(chain_id)s, %(kind)s, %(score)s, %(reason)s, %(snapshot)s::jsonb)
+        RETURNING id
+        """,
+        {
+            "pair_address": pair_address,
+            "chain_id": chain_id,
+            "kind": kind,
+            "score": score,
+            "reason": reason,
+            "snapshot": json.dumps(snapshot or {}),
+        },
+    ).fetchone()
+    assert row is not None
+    return int(row["id"])
+
+
+def settle_pred_exec_positions(
+    conn: psycopg.Connection, *, market_id: str, outcome_yes: bool
+) -> int:
+    """Mark PRED paper positions flat and realize PnL when market resolves."""
+    rows = conn.execute(
+        """
+        SELECT * FROM exec_positions
+        WHERE lane = 'PRED' AND mode = 'paper' AND qty > 0 AND symbol_or_market = %s
+        """,
+        (market_id,),
+    ).fetchall()
+    n = 0
+    for pos in rows:
+        qty = float(pos["qty"])
+        avg = float(pos["avg_price"])
+        # YES shares settle to 1 or 0
+        settle_price = 1.0 if outcome_yes else 0.0
+        pnl = (settle_price - avg) * qty
+        new_realized = float(pos["realized_pnl_usd"]) + pnl
+        upsert_exec_position(
+            conn,
+            strategy=pos["strategy"],
+            lane="PRED",
+            symbol_or_market=market_id,
+            mode="paper",
+            side="flat",
+            qty=0.0,
+            avg_price=avg,
+            realized_pnl_usd=new_realized,
+        )
+        n += 1
+    return n
+

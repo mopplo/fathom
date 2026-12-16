@@ -66,20 +66,26 @@ def _prefer_ipv4_dsn(dsn: str) -> str:
     )
 
 
-def connect(settings: Settings | None = None) -> psycopg.Connection:
+def connect(
+    settings: Settings | None = None, *, autocommit: bool = False
+) -> psycopg.Connection:
     cfg = settings or get_settings()
     dsn = _prefer_ipv4_dsn(cfg.database_url)
-    return psycopg.connect(dsn, row_factory=dict_row)
+    return psycopg.connect(dsn, row_factory=dict_row, autocommit=autocommit)
 
 
 @contextmanager
-def connection(settings: Settings | None = None) -> Iterator[psycopg.Connection]:
-    conn = connect(settings)
+def connection(
+    settings: Settings | None = None, *, autocommit: bool = False
+) -> Iterator[psycopg.Connection]:
+    conn = connect(settings, autocommit=autocommit)
     try:
         yield conn
-        conn.commit()
+        if not autocommit:
+            conn.commit()
     except Exception:
-        conn.rollback()
+        if not autocommit:
+            conn.rollback()
         raise
     finally:
         conn.close()

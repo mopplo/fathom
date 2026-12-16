@@ -25,7 +25,25 @@ class ResearchResult:
     error: str | None = None
 
 
+def chat_completions_url(base: str) -> str:
+    """Build chat completions URL for OpenCode Go or OpenAI-compatible hosts."""
+    root = base.rstrip("/")
+    if root.endswith("/v1") or "openrouter.ai" in root:
+        return f"{root}/chat/completions"
+    return f"{root}/v1/chat/completions"
+
+
+def is_openrouter_base(base: str) -> bool:
+    return "openrouter.ai" in base.lower()
+
+
 class OpenCodeGoClient:
+    """LLM research client.
+
+    Works with OpenCode Go (default) or OpenAI-compatible providers such as
+    OpenRouter by setting OPENCODE_GO_BASE + OPENCODE_CHAT_MODEL.
+    """
+
     def __init__(
         self,
         settings: Settings | None = None,
@@ -49,19 +67,34 @@ class OpenCodeGoClient:
             self._client = None
 
     def _headers(self) -> dict[str, str]:
-        return {
+        headers = {
             "Authorization": f"Bearer {self.settings.opencode_api_key}",
             "Content-Type": "application/json",
             "User-Agent": self.settings.llm_user_agent,
-            "x-opencode-session": self.session_id,
         }
+        if is_openrouter_base(self.settings.opencode_go_base):
+            # OpenRouter optional ranking headers
+            if self.settings.llm_http_referer:
+                headers["HTTP-Referer"] = self.settings.llm_http_referer
+            if self.settings.llm_app_title:
+                headers["X-Title"] = self.settings.llm_app_title
+        else:
+            headers["x-opencode-session"] = self.session_id
+        return headers
+
+    def _skip_triage(self) -> bool:
+        return bool(self.settings.llm_skip_triage) or is_openrouter_base(
+            self.settings.opencode_go_base
+        )
 
     def triage_worth_estimating(self, candidate: Candidate) -> tuple[bool, float]:
-        """Return (worth_it, cost_usd). Uses decision endpoint when key present.
+        """Return (worth_it, cost_usd).
 
-        If no API key, returns True with zero cost (offline / dry path).
+        OpenRouter / LLM_SKIP_TRIAGE: always estimate (no OpenCode systemone).
         """
         if not self.settings.opencode_api_key:
+            return True, 0.0
+        if self._skip_triage():
             return True, 0.0
         payload = {
             "model": self.settings.opencode_decision_model,
@@ -80,7 +113,7 @@ class OpenCodeGoClient:
             },
         }
         resp = self._http().post(
-            f"{self.settings.opencode_go_base}/systemone/v1/systemone",
+            f"{self.settings.opencode_go_base.rstrip('/')}/systemone/v1/systemone",
             headers=self._headers(),
             json=payload,
         )
@@ -122,7 +155,6 @@ class OpenCodeGoClient:
             hours_to_end=candidate.hours_to_end,
             category=candidate.category,
         )
-        # Prefer OpenAI-compatible chat completions path under Go
         payload: dict[str, Any] = {
             "model": self.settings.opencode_chat_model,
             "messages": [
@@ -131,15 +163,12 @@ class OpenCodeGoClient:
             ],
             "temperature": 0.2,
         }
-        resp = self._http().post(
-            f"{self.settings.opencode_go_base}/v1/chat/completions",
-            headers=self._headers(),
-            json=payload,
-        )
-        # Fallback alternate path used by some Go docs
-        if resp.status_code == 404:
+        url = chat_completions_url(self.settings.opencode_go_base)
+        resp = self._http().post(url, headers=self._headers(), json=payload)
+        # OpenCode alternate path
+        if resp.status_code == 404 and not is_openrouter_base(self.settings.opencode_go_base):
             resp = self._http().post(
-                f"{self.settings.opencode_go_base}/openai/v1/chat/completions",
+                f"{self.settings.opencode_go_base.rstrip('/')}/openai/v1/chat/completions",
                 headers=self._headers(),
                 json=payload,
             )
@@ -153,7 +182,10 @@ class OpenCodeGoClient:
         usage = data.get("usage") or {}
         tokens_in = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
         tokens_out = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
-        cost = float(data.get("cost_usd") or usage.get("cost") or 0.02)
+        cost = float(data.get("cost_usd") or usage.get("cost") or 0.0)
+        if cost <= 0 and is_openrouter_base(self.settings.opencode_go_base):
+            # Free-tier placeholder so budget accounting still ticks lightly
+            cost = 0.0
         estimate = parse_estimate_json(text)
         return ResearchResult(
             estimate=estimate,
