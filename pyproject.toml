@@ -27,6 +27,7 @@ fathom-exec = "fathom.jobs.exec_job:main"
 fathom-chain-scan = "fathom.jobs.chain_scan:main"
 fathom-settle = "fathom.jobs.settle:main"
 fathom-rebuild-positions = "fathom.ledger.positions:main"
+fathom-backtest = "fathom.backtest.cli:main"
 
 [build-system]
 requires = ["hatchling"]
