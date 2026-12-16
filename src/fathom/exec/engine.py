@@ -20,6 +20,7 @@ from fathom.exec.types import (
     PositionView,
     Signal,
 )
+from fathom.strategy.view import View
 
 logger = logging.getLogger("fathom.exec")
 
@@ -237,10 +238,18 @@ class ExecutionEngine:
             "signals": 0,
             "fills": 0,
             "rejects": 0,
+            "recorded": 0,
         }
         signals = self.collect_signals(strategy_alias)
         detail["signals"] = len(signals)
         for sig in signals:
+            if getattr(sig, "kind", None) == "alert" or (
+                isinstance(sig, View) and sig.meta.get("record_only")
+            ):
+                detail["recorded"] += 1
+                continue
+            if isinstance(sig, View):
+                continue
             result = self.process_signal(sig, force_mode=force_mode)
             if result.get("status") == "filled":
                 detail["fills"] += 1

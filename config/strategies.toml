@@ -43,3 +43,47 @@ prompt = "v1"
 min_samples = 100
 min_edge_after_cost = 0.02
 max_drawdown_pct = 10
+
+[crypto_tsmom_daily]
+lane = "CRYPTO"
+cadence_seconds = 86400
+sleeve_usd = 50
+control = "crypto_tsmom_daily"
+
+[crypto_tsmom_daily.params]
+lookback = 20
+vol_window = 20
+vol_target = 0.02
+
+[crypto_tsmom_daily.promotion]
+min_samples = 20
+min_edge_after_cost = 0.0
+max_drawdown_pct = 25
+
+[pred_struct_arb]
+lane = "PRED"
+cadence_seconds = 300
+sleeve_usd = 50
+control = "pred_struct_arb"
+
+[pred_struct_arb.params]
+cost = 0.02
+
+[pred_struct_arb.promotion]
+min_samples = 50
+min_edge_after_cost = 0.02
+max_drawdown_pct = 10
+
+[crypto_funding_carry]
+lane = "CRYPTO"
+cadence_seconds = 28800
+sleeve_usd = 0
+control = "crypto_funding_carry"
+
+[crypto_funding_carry.params]
+threshold = 0.0001
+
+[crypto_funding_carry.promotion]
+min_samples = 30
+min_edge_after_cost = 0.0
+max_drawdown_pct = 15
