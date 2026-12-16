@@ -171,6 +171,9 @@ class FakeRepos:
         status: str,
         reject_reason: str = "",
         venue_order_id: str | None = None,
+        filled_qty: float | None = None,
+        fill_model: str | None = None,
+        quote_snapshot: dict[str, Any] | None = None,
     ) -> None:
         for o in self.orders:
             if o["id"] == order_id:
@@ -178,6 +181,12 @@ class FakeRepos:
                 o["reject_reason"] = reject_reason
                 if venue_order_id is not None:
                     o["venue_order_id"] = venue_order_id
+                if filled_qty is not None:
+                    o["filled_qty"] = filled_qty
+                if fill_model is not None:
+                    o["fill_model"] = fill_model
+                if quote_snapshot is not None:
+                    o["quote_snapshot"] = quote_snapshot
                 return
 
     def insert_exec_fill(

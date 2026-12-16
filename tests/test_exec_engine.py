@@ -129,3 +129,36 @@ def test_pending_committed_before_venue_failure(monkeypatch):
         engine.process_signal(_signal())
     assert conn.commits >= 1
     assert fake.orders[0]["status"] == "pending"
+
+
+def test_book_partial_fill_updates_position_with_filled_qty(monkeypatch):
+    fake = FakeRepos()
+    fake.controls["cex_ma_paper"] = {
+        "strategy": "cex_ma_paper",
+        "lane": "CRYPTO",
+        "mode": "paper",
+        "halted": False,
+        "halt_reason": "",
+        "daily_loss_limit_usd": 5.0,
+        "max_order_usd": 50.0,
+        "max_open_positions": 3,
+        "bankroll_usd": 100.0,
+        "symbol_whitelist": "BTCUSDT,ETHUSDT",
+        "cooldown_seconds": 0,
+    }
+    engine = _engine(monkeypatch, fake)
+    result = engine.process_signal(
+        _signal(
+            qty=2,
+            price=100,
+            notional_usd=50,
+            meta={"book": {"asks": [[100, 0.4]], "bids": [[99, 1]]}},
+        )
+    )
+    assert result["status"] == "partial"
+    assert result["fill_model"] == "book"
+    assert result["qty"] == pytest.approx(0.4)
+    pos = fake.positions[("cex_ma_paper", "BTCUSDT", "paper")]
+    assert pos["qty"] == pytest.approx(0.4)
+    assert fake.orders[-1]["status"] == "partial"
+    assert fake.orders[-1]["quote_snapshot"]["model"] == "book"

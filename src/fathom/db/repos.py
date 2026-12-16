@@ -728,6 +728,25 @@ def insert_exec_order(
     return int(row["id"])
 
 
+def _exec_order_columns(conn: psycopg.Connection) -> set[str]:
+    cache = getattr(conn, "_fathom_exec_order_columns", None)
+    if isinstance(cache, set):
+        return cache
+    rows = conn.execute(
+        """
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'exec_orders'
+        """
+    ).fetchall()
+    found = {str(row["column_name"]) for row in rows}
+    try:
+        conn._fathom_exec_order_columns = found  # type: ignore[attr-defined]
+    except Exception:
+        pass
+    return found
+
+
 def update_exec_order_status(
     conn: psycopg.Connection,
     order_id: int,
@@ -735,22 +754,40 @@ def update_exec_order_status(
     status: str,
     reject_reason: str = "",
     venue_order_id: str | None = None,
+    filled_qty: float | None = None,
+    fill_model: str | None = None,
+    quote_snapshot: dict[str, Any] | None = None,
 ) -> None:
+    columns = _exec_order_columns(conn)
+    db_status = status
+    if status == "partial" and "filled_qty" not in columns:
+        db_status = "submitted"
+    sets = [
+        "status = %(status)s",
+        "reject_reason = %(reject_reason)s",
+        "venue_order_id = COALESCE(%(venue_order_id)s, venue_order_id)",
+        "updated_at = NOW()",
+    ]
+    params: dict[str, Any] = {
+        "id": order_id,
+        "status": db_status,
+        "reject_reason": reject_reason,
+        "venue_order_id": venue_order_id,
+    }
+    if filled_qty is not None and "filled_qty" in columns:
+        sets.append("filled_qty = %(filled_qty)s")
+        params["filled_qty"] = filled_qty
+    if fill_model and "fill_model" in columns:
+        sets.append("fill_model = %(fill_model)s")
+        params["fill_model"] = fill_model
+    if quote_snapshot is not None and "quote_snapshot" in columns:
+        sets.append("quote_snapshot = %(quote_snapshot)s::jsonb")
+        params["quote_snapshot"] = json.dumps(quote_snapshot)
+    if db_status in ("submitted", "partial", "filled") and "submitted_at" in columns:
+        sets.append("submitted_at = COALESCE(submitted_at, NOW())")
     conn.execute(
-        """
-        UPDATE exec_orders
-        SET status = %(status)s,
-            reject_reason = %(reject_reason)s,
-            venue_order_id = COALESCE(%(venue_order_id)s, venue_order_id),
-            updated_at = NOW()
-        WHERE id = %(id)s
-        """,
-        {
-            "id": order_id,
-            "status": status,
-            "reject_reason": reject_reason,
-            "venue_order_id": venue_order_id,
-        },
+        f"UPDATE exec_orders SET {', '.join(sets)} WHERE id = %(id)s",
+        params,
     )
 
 

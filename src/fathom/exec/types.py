@@ -44,7 +44,7 @@ class OrderIntent:
 
 @dataclass(frozen=True)
 class OrderResult:
-    status: Literal["filled", "rejected", "submitted", "cancelled"]
+    status: Literal["filled", "partial", "rejected", "submitted", "cancelled"]
     price: float = 0.0
     qty: float = 0.0
     fee_usd: float = 0.0
@@ -52,6 +52,7 @@ class OrderResult:
     venue_order_id: str | None = None
     venue_fill_id: str | None = None
     reject_reason: str = ""
+    fill_model: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
 
