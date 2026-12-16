@@ -1,3 +1,11 @@
+function withCumulative(levels: [number, number][]) {
+  let run = 0;
+  return levels.map(([price, size]) => {
+    run += size;
+    return { price, size, cumulative: run };
+  });
+}
+
 export function DepthBars({
   bids,
   asks,
@@ -5,37 +13,43 @@ export function DepthBars({
   bids: [number, number][];
   asks: [number, number][];
 }) {
-  const maxSize = Math.max(1, ...bids.map((b) => b[1]), ...asks.map((a) => a[1]));
+  const bidRows = withCumulative(bids);
+  const askRows = withCumulative(asks);
+  const maxCum = Math.max(
+    1,
+    ...bidRows.map((row) => row.cumulative),
+    ...askRows.map((row) => row.cumulative),
+  );
   return (
     <div class="depth">
       <div class="depth-col">
         <div class="section-h">BIDS</div>
-        {bids.length === 0 ? (
+        {bidRows.length === 0 ? (
           <div class="muted">—</div>
         ) : (
-          bids.map(([p, s]) => (
-            <div key={`b-${p}`} class="depth-row">
-              <span class="ok num">{p.toFixed(4)}</span>
+          bidRows.map((row) => (
+            <div key={`b-${row.price}`} class="depth-row">
+              <span class="ok num">{row.price.toFixed(4)}</span>
               <span class="bar-wrap">
-                <span class="bar ok-bar" style={{ width: `${(s / maxSize) * 100}%` }} />
+                <span class="bar ok-bar" style={{ width: `${(row.cumulative / maxCum) * 100}%` }} />
               </span>
-              <span class="num muted">{s.toFixed(2)}</span>
+              <span class="num muted">{row.cumulative.toFixed(1)}</span>
             </div>
           ))
         )}
       </div>
       <div class="depth-col">
         <div class="section-h">ASKS</div>
-        {asks.length === 0 ? (
+        {askRows.length === 0 ? (
           <div class="muted">—</div>
         ) : (
-          asks.map(([p, s]) => (
-            <div key={`a-${p}`} class="depth-row">
-              <span class="bad num">{p.toFixed(4)}</span>
+          askRows.map((row) => (
+            <div key={`a-${row.price}`} class="depth-row">
+              <span class="bad num">{row.price.toFixed(4)}</span>
               <span class="bar-wrap">
-                <span class="bar bad-bar" style={{ width: `${(s / maxSize) * 100}%` }} />
+                <span class="bar bad-bar" style={{ width: `${(row.cumulative / maxCum) * 100}%` }} />
               </span>
-              <span class="num muted">{s.toFixed(2)}</span>
+              <span class="num muted">{row.cumulative.toFixed(1)}</span>
             </div>
           ))
         )}

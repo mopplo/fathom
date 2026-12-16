@@ -1,0 +1,55 @@
+:root {
+  color-scheme: dark;
+  --bg: #07080c;
+  --inset: #0a0d12;
+  --panel: #10151c;
+  --panel-2: #171e28;
+  --line: #1e2733;
+  --line-strong: #314155;
+  --fg: #e7eef6;
+  --muted: #8b9bb0;
+  --accent: #7ec8d3;
+  --ok: #3ecf8e;
+  --bad: #ef6a4c;
+  --warn: #e0b15a;
+  --flash-up: rgba(62, 207, 142, 0.14);
+  --flash-down: rgba(239, 106, 76, 0.14);
+  --mono: "IBM Plex Mono", ui-monospace, monospace;
+  --sans: "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --text-label: 11px;
+  --text-body: 13px;
+  --text-title: 15px;
+}
+
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+body {
+  font-family: var(--sans);
+  background: var(--bg);
+  color: var(--fg);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+}
+button, input, select {
+  font: inherit;
+  color: inherit;
+  background: var(--panel-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+}
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: 0.45; cursor: default; }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+::selection { background: rgba(126, 200, 211, 0.28); }
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) var(--inset);
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 4px; }
+*::-webkit-scrollbar-track { background: var(--inset); }

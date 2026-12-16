@@ -6,7 +6,7 @@ function connClass(s: string) {
   return "bad";
 }
 
-const LANES: Lane[] = ["OVERVIEW", "PRED", "CRYPTO", "CHAIN"];
+const LANES: Lane[] = ["OVERVIEW", "PRED", "CRYPTO", "CHAIN", "STRATEGIES"];
 
 export function TopBar({ overall }: { overall: string }) {
   return (

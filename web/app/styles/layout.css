@@ -1,0 +1,106 @@
+.board {
+  display: grid;
+  grid-template-rows: auto auto auto 1fr auto;
+  height: 100%;
+  min-height: 100vh;
+  background: var(--bg);
+}
+.board-v4 { grid-template-rows: auto auto auto 1fr auto; }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.8rem;
+  border-bottom: 1px solid var(--line-strong);
+  background: var(--panel);
+  flex-wrap: wrap;
+}
+.brand {
+  font-family: var(--mono);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.brand span { color: var(--accent); }
+.live {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.lanes { display: flex; gap: 0.2rem; }
+.lanes button {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  padding: 0.28rem 0.6rem;
+  background: transparent;
+  border-color: transparent;
+}
+.lanes button.active {
+  background: rgba(126, 200, 211, 0.12);
+  border-color: var(--accent);
+  color: var(--fg);
+}
+.search {
+  margin-left: auto;
+  font-family: var(--mono);
+  min-width: 12rem;
+  padding: 0.32rem 0.5rem;
+  background: var(--inset);
+}
+
+.main {
+  display: grid;
+  grid-template-columns: 13rem 1fr 20rem;
+  min-height: 0;
+  background: var(--inset);
+}
+@media (max-width: 1024px) {
+  .overview { grid-template-columns: 1fr; }
+  .main { grid-template-columns: 1fr; }
+}
+@media (max-width: 960px) {
+  .main { grid-template-columns: 1fr; }
+  .watch, .inspector { display: none; }
+}
+
+.watch, .tape, .inspector {
+  border-right: 1px solid var(--line);
+  min-height: 0;
+  overflow: auto;
+  background: var(--panel);
+}
+.inspector { border-right: none; background: var(--inset); }
+.section-h {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 0.45rem 0.6rem;
+  font-family: var(--mono);
+  font-size: var(--text-label);
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.1rem;
+  align-items: center;
+  padding: 0.4rem 0.8rem;
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel);
+  font-family: var(--mono);
+  font-size: var(--text-label);
+  color: var(--muted);
+}
+.status strong { color: var(--fg); font-weight: 500; }
+.status button {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: var(--text-label);
+  padding: 0.15rem 0.45rem;
+}

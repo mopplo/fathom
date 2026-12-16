@@ -38,6 +38,7 @@ import { TopBar } from "./TopBar";
 import { ChainInspector } from "./inspectors/ChainInspector";
 import { CryptoInspector } from "./inspectors/CryptoInspector";
 import { PredInspector } from "./inspectors/PredInspector";
+import { StrategiesView } from "./views/StrategiesView";
 
 function connClass(s: string) {
   if (s === "LIVE") return "ok";
@@ -47,6 +48,8 @@ function connClass(s: string) {
 
 export function Board() {
   const [, setTick] = useState(0);
+  const refreshedAt = useRef<number | null>(null);
+  const [predSort, setPredSort] = useState<"edge" | "m" | "ttl">("edge");
   const polyRef = useRef<PolyClient | null>(null);
   const [journal, setJournal] = useState<{ decisions: unknown[]; trades: unknown[] } | null>(null);
   const [calibration, setCalibration] = useState<{
@@ -100,6 +103,7 @@ export function Board() {
     }
     const ids = b.items.map((i) => i.yes_token_id).filter(Boolean) as string[];
     polyRef.current?.setAssets(ids);
+    refreshedAt.current = Date.now();
   }
 
   async function openDrawer(id: "journal" | "calibration" | "llm" | "fill" | "keys" | "exec") {
@@ -159,6 +163,7 @@ export function Board() {
       if (e.key === "1") lane.value = "PRED";
       if (e.key === "2") lane.value = "CRYPTO";
       if (e.key === "3") lane.value = "CHAIN";
+      if (e.key === "4") lane.value = "STRATEGIES";
       if (e.key === "/") {
         e.preventDefault();
         document.getElementById("board-search")?.focus();
@@ -216,6 +221,13 @@ export function Board() {
     return !orderLane || orderLane === lane.value;
   });
 
+  const predRows = [...filteredItems.value].sort((a, b) => {
+    if (predSort === "m") return (displayMid(b) ?? 0) - (displayMid(a) ?? 0);
+    if (predSort === "ttl") return (a.hours_to_end ?? 1e12) - (b.hours_to_end ?? 1e12);
+    return (displayEdge(b) ?? -999) - (displayEdge(a) ?? -999);
+  });
+  const lagMs = refreshedAt.current == null ? null : Date.now() - refreshedAt.current;
+
   return (
     <div class="board board-v4">
       <TopBar overall={overall} />
@@ -265,6 +277,12 @@ export function Board() {
       </div>
 
       <div class="main">
+        {lane.value === "STRATEGIES" ? (
+          <div style={{ gridColumn: "1 / -1", overflow: "auto" }}>
+            <StrategiesView />
+          </div>
+        ) : null}
+
         {lane.value === "OVERVIEW" ? (
           <div style={{ gridColumn: "1 / -1" }}>
             <Overview
@@ -346,13 +364,31 @@ export function Board() {
                 <>
                   <div class="tape-head">
                     <span>QUESTION</span>
-                    <span class="num">M</span>
+                    <button
+                      type="button"
+                      class={predSort === "m" ? "active" : ""}
+                      onClick={() => setPredSort("m")}
+                    >
+                      M
+                    </button>
                     <span class="num">ΔM</span>
                     <span class="num">P</span>
-                    <span class="num">EDGE</span>
-                    <span class="num">TTL</span>
+                    <button
+                      type="button"
+                      class={predSort === "edge" ? "active" : ""}
+                      onClick={() => setPredSort("edge")}
+                    >
+                      EDGE
+                    </button>
+                    <button
+                      type="button"
+                      class={predSort === "ttl" ? "active" : ""}
+                      onClick={() => setPredSort("ttl")}
+                    >
+                      TTL
+                    </button>
                   </div>
-                  {filteredItems.value.map((item) => {
+                  {predRows.map((item) => {
                     const mid = displayMid(item);
                     const delta = displayDelta(item);
                     const edge = displayEdge(item);
@@ -567,6 +603,9 @@ export function Board() {
         <span>
           llm $<strong>{fmtNum(status.value?.llm_today?.cost_usd, 4)}</strong>
         </span>
+        <span>
+          lag <strong>{lagMs == null ? "—" : `${lagMs}ms`}</strong>
+        </span>
         {loadError.value ? <span class="bad">{loadError.value}</span> : null}
         <button type="button" onClick={() => void openDrawer("keys")}>
           ? keys
@@ -581,7 +620,8 @@ export function Board() {
                 <h2>Keymap</h2>
                 <div class="keymap prose">
                   <div>
-                    <code>0</code> overview · <code>1</code>/<code>2</code>/<code>3</code> lanes
+                    <code>0</code> overview · <code>1</code>/<code>2</code>/<code>3</code> lanes ·{" "}
+                    <code>4</code> strategies
                   </div>
                   <div>
                     <code>j</code>/<code>k</code> move · <code>e</code> exec · <code>f</code> fill
@@ -781,18 +821,17 @@ export function Board() {
         <div class="cmd-backdrop" onClick={() => (commandOpen.value = false)}>
           <div class="cmd" onClick={(e) => e.stopPropagation()}>
             <h2>Command</h2>
+            <div class="group">LANES</div>
             <ul>
               {(
                 [
-                  ["Overview", () => (lane.value = "OVERVIEW")],
-                  ["PRED", () => (lane.value = "PRED")],
-                  ["CRYPTO", () => (lane.value = "CRYPTO")],
-                  ["CHAIN", () => (lane.value = "CHAIN")],
-                  ["Exec", () => void openDrawer("exec")],
-                  ["Journal", () => void openDrawer("journal")],
-                  ["Fill", () => void openDrawer("fill")],
+                  ["Overview", "0", () => (lane.value = "OVERVIEW")],
+                  ["PRED", "1", () => (lane.value = "PRED")],
+                  ["CRYPTO", "2", () => (lane.value = "CRYPTO")],
+                  ["CHAIN", "3", () => (lane.value = "CHAIN")],
+                  ["Strategies", "4", () => (lane.value = "STRATEGIES")],
                 ] as const
-              ).map(([label, fn]) => (
+              ).map(([label, key, fn]) => (
                 <li
                   key={label}
                   onClick={() => {
@@ -800,7 +839,29 @@ export function Board() {
                     commandOpen.value = false;
                   }}
                 >
-                  {label}
+                  <span>{label}</span>
+                  <kbd>{key}</kbd>
+                </li>
+              ))}
+            </ul>
+            <div class="group">TOOLS</div>
+            <ul>
+              {(
+                [
+                  ["Exec", "e", () => void openDrawer("exec")],
+                  ["Journal", "g j", () => void openDrawer("journal")],
+                  ["Fill", "f", () => void openDrawer("fill")],
+                ] as const
+              ).map(([label, key, fn]) => (
+                <li
+                  key={label}
+                  onClick={() => {
+                    fn();
+                    commandOpen.value = false;
+                  }}
+                >
+                  <span>{label}</span>
+                  <kbd>{key}</kbd>
                 </li>
               ))}
             </ul>

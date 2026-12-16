@@ -519,6 +519,88 @@ app.get("/api/exec", async (c) => {
   });
 });
 
+const PROMOTION: Record<string, { min_samples: number; max_drawdown_pct: number }> = {
+  cex_ma_paper: { min_samples: 20, max_drawdown_pct: 25 },
+  pred_edge_paper: { min_samples: 100, max_drawdown_pct: 10 },
+  polymarket_prob: { min_samples: 100, max_drawdown_pct: 10 },
+  crypto_tsmom_daily: { min_samples: 20, max_drawdown_pct: 25 },
+  pred_struct_arb: { min_samples: 50, max_drawdown_pct: 10 },
+  crypto_funding_carry: { min_samples: 30, max_drawdown_pct: 15 },
+};
+
+app.get("/api/strategies", async (c) => {
+  const db = supabase(c.env);
+  const [{ data: controls, error: controlsError }, { data: runs, error: runsError }] =
+    await Promise.all([
+      db.from("exec_controls").select("*"),
+      db
+        .from("backtest_runs")
+        .select("id,strategy,strategy_version,report,created_at")
+        .order("id", { ascending: false })
+        .limit(50),
+    ]);
+  if (controlsError) return c.json({ strategies: [], error: controlsError.message });
+  const latest = new Map<string, Record<string, unknown>>();
+  if (!runsError) {
+    for (const run of runs ?? []) {
+      const name = String(run.strategy);
+      if (!latest.has(name)) latest.set(name, run);
+    }
+  }
+  const strategies = (controls ?? []).map((row) => {
+    const name = String(row.strategy);
+    const promo = PROMOTION[name] ?? { min_samples: 20, max_drawdown_pct: 25 };
+    const run = latest.get(name);
+    const report = (run?.report ?? null) as Record<string, unknown> | null;
+    return {
+      strategy: name,
+      lane: row.lane,
+      mode: row.mode,
+      halted: row.halted,
+      bankroll_usd: row.bankroll_usd,
+      version: run ? String(run.strategy_version ?? "") : null,
+      trades: report && report.trades != null ? Number(report.trades) : null,
+      max_drawdown: report && report.max_drawdown != null ? Number(report.max_drawdown) : null,
+      pnl: report && report.pnl != null ? Number(report.pnl) : null,
+      min_samples: promo.min_samples,
+      max_drawdown_pct: promo.max_drawdown_pct,
+    };
+  });
+  return c.json({ strategies, error: runsError ? runsError.message : null });
+});
+
+app.get("/api/equity", async (c) => {
+  const strategy = c.req.query("strategy") ?? "";
+  const db = supabase(c.env);
+  let query = db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(500);
+  if (strategy) query = query.eq("strategy", strategy);
+  const { data, error } = await query;
+  if (error) return c.json({ points: [], error: error.message });
+  return c.json({ points: data ?? [] });
+});
+
+app.get("/api/orders", async (c) => {
+  const db = supabase(c.env);
+  const { data, error } = await db
+    .from("exec_orders")
+    .select("*")
+    .order("created_at", { ascending: false })
+    .limit(80);
+  if (error) return c.json({ orders: [], error: error.message });
+  return c.json({ orders: data ?? [] });
+});
+
+app.get("/api/backtests", async (c) => {
+  const db = supabase(c.env);
+  const { data, error } = await db
+    .from("backtest_runs")
+    .select("id,strategy,strategy_version,report,created_at")
+    .order("id", { ascending: false })
+    .limit(20);
+  if (error) return c.json({ runs: [], error: error.message });
+  return c.json({ runs: data ?? [] });
+});
+
 app.post("/api/controls", async (c) => {
   if (!requireFillToken(c)) return c.json({ error: "Unauthorized" }, 401);
   const body = await c.req
