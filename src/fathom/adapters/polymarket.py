@@ -231,10 +231,11 @@ class PolymarketAdapter:
             return None
         resp.raise_for_status()
         data = resp.json()
-        bids = data.get("bids") or []
-        asks = data.get("asks") or []
-        best_bid = _as_float(bids[0].get("price")) if bids else None
-        best_ask = _as_float(asks[0].get("price")) if asks else None
+        # CLOB lists bids ascending and asks descending, so the best level is last.
+        bid_prices = [p for p in (_as_float(b.get("price")) for b in data.get("bids") or []) if p]
+        ask_prices = [p for p in (_as_float(a.get("price")) for a in data.get("asks") or []) if p]
+        best_bid = max(bid_prices) if bid_prices else None
+        best_ask = min(ask_prices) if ask_prices else None
         spread = None
         if best_bid is not None and best_ask is not None:
             spread = max(0.0, best_ask - best_bid)

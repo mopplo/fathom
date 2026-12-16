@@ -24,6 +24,7 @@ Browser  ↔  Polymarket CLOB WS + Binance vision WS (ticks)
 
 Docs:
 
+- Strategy framework and terminal UI (current `dev`): [docs/strategy-framework.md](docs/strategy-framework.md)
 - v0.3 execution design: [docs/superpowers/specs/2026-12-14-fathom-v0.3-execution-design.md](docs/superpowers/specs/2026-12-14-fathom-v0.3-execution-design.md)
 - v0.3 plan: [docs/superpowers/plans/2026-12-14-fathom-v0.3-execution.md](docs/superpowers/plans/2026-12-14-fathom-v0.3-execution.md)
 - v0.2 board: [docs/superpowers/specs/2026-12-08-fathom-v0.2-geek-board-design.md](docs/superpowers/specs/2026-12-08-fathom-v0.2-geek-board-design.md)

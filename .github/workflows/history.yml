@@ -1,0 +1,28 @@
+name: history
+
+on:
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+    inputs:
+      backfill_days:
+        description: "Days of klines to backfill (0 = latest 1000 bars only)"
+        required: false
+        default: "0"
+
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Record klines and Polymarket books
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          CEX_KLINES_BASE: ${{ vars.CEX_KLINES_BASE || 'https://api.binance.com' }}
+          PAPER_SYMBOLS: ${{ vars.PAPER_SYMBOLS || 'BTCUSDT,ETHUSDT' }}
+        run: |
+          uv sync
+          uv run fathom-history --backfill-days "${{ github.event.inputs.backfill_days || '0' }}"

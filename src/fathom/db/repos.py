@@ -1201,6 +1201,63 @@ def load_kline_history(
         return []
 
 
+def insert_kline_history(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO kline_history (instrument, interval, open_time, close_time, close)
+            VALUES (%(instrument)s, %(interval)s, %(open_time)s, %(close_time)s, %(close)s)
+            ON CONFLICT (instrument, interval, open_time) DO NOTHING
+            """,
+            rows,
+        )
+    return len(rows)
+
+
+def insert_quote_history(conn: psycopg.Connection, rows: list[dict[str, Any]]) -> int:
+    if not rows:
+        return 0
+    payload = [{**row, "book": json.dumps(row["book"])} for row in rows]
+    with conn.cursor() as cur:
+        cur.executemany(
+            """
+            INSERT INTO quote_history (instrument, ts, bid, ask, mid, book)
+            VALUES (%(instrument)s, %(ts)s, %(bid)s, %(ask)s, %(mid)s, %(book)s::jsonb)
+            ON CONFLICT (instrument, ts) DO NOTHING
+            """,
+            payload,
+        )
+    return len(rows)
+
+
+def list_recent_pred_markets(
+    conn: psycopg.Connection, *, hours: int, limit: int
+) -> list[dict[str, Any]]:
+    """Polymarket markets seen as candidates recently and not yet past their end time."""
+    return list(
+        conn.execute(
+            """
+            SELECT m.market_id, m.raw
+            FROM markets m
+            JOIN (
+              SELECT market_id, MAX(created_at) AS last_seen
+              FROM candidates
+              WHERE venue = 'polymarket'
+                AND created_at >= NOW() - (%(hours)s || ' hours')::interval
+              GROUP BY market_id
+            ) c ON c.market_id = m.market_id
+            WHERE m.venue = 'polymarket'
+              AND (m.end_time IS NULL OR m.end_time > NOW())
+            ORDER BY c.last_seen DESC
+            LIMIT %(limit)s
+            """,
+            {"hours": str(hours), "limit": limit},
+        ).fetchall()
+    )
+
+
 def insert_backtest_run(
     conn: psycopg.Connection,
     *,

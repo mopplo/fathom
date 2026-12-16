@@ -27,6 +27,23 @@ def test_polymarket_list_and_snapshot():
     assert res.outcome == "yes"
 
 
+def test_clob_book_best_prices_ignore_level_order():
+    import httpx
+
+    book = {
+        "bids": [{"price": "0.01", "size": "900"}, {"price": "0.89", "size": "200"}],
+        "asks": [{"price": "0.99", "size": "900"}, {"price": "0.90", "size": "100"}],
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=book))
+    adapter = PolymarketAdapter(client=httpx.Client(transport=transport))
+    adapter._remember({"conditionId": "cond-x", "clobTokenIds": '["tok-yes","tok-no"]'})
+    result = adapter.orderbook("cond-x")
+    assert result is not None
+    assert result.best_bid == 0.89
+    assert result.best_ask == 0.90
+    assert result.spread == pytest.approx(0.01)
+
+
 def test_list_tradable_keeps_mid_price_only():
     payload = json.loads(FIXTURES.read_text())
     adapter = PolymarketAdapter(markets_payload=payload)

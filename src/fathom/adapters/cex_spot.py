@@ -77,14 +77,23 @@ class CexSpotAdapter:
         return None
 
     def get_klines(
-        self, symbol: str, *, interval: str = "1h", limit: int = 100
+        self,
+        symbol: str,
+        *,
+        interval: str = "1h",
+        limit: int = 100,
+        start_time_ms: int | None = None,
     ) -> list[list[Any]]:
         if self._klines_by_symbol is not None:
-            return list(self._klines_by_symbol.get(symbol, []))[-limit:]
-        resp = self._http().get(
-            f"{self.settings.cex_klines_base}/api/v3/klines",
-            params={"symbol": symbol, "interval": interval, "limit": limit},
-        )
+            rows = list(self._klines_by_symbol.get(symbol, []))
+            if start_time_ms is not None:
+                rows = [row for row in rows if int(row[0]) >= start_time_ms]
+                return rows[:limit]
+            return rows[-limit:]
+        params: dict[str, Any] = {"symbol": symbol, "interval": interval, "limit": limit}
+        if start_time_ms is not None:
+            params["startTime"] = start_time_ms
+        resp = self._http().get(f"{self.settings.cex_klines_base}/api/v3/klines", params=params)
         resp.raise_for_status()
         data = resp.json()
         if not isinstance(data, list):
