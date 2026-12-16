@@ -140,6 +140,7 @@ class FakeRepos:
         reject_reason: str = "",
         signal_json: dict[str, Any] | None = None,
         venue_order_id: str | None = None,
+        strategy_version: str | None = None,
     ) -> int:
         self._order_id += 1
         row = {
@@ -158,6 +159,7 @@ class FakeRepos:
             "reject_reason": reject_reason,
             "signal_json": signal_json or {},
             "venue_order_id": venue_order_id,
+            "strategy_version": strategy_version or "",
             "created_at": datetime.now(UTC),
         }
         self.orders.append(row)

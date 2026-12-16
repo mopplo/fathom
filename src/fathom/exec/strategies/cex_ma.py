@@ -10,6 +10,7 @@ from fathom.portfolio.sizer import size_target_weight
 from fathom.strategy.clock import SystemClock
 from fathom.strategy.context import EmptyFeatures, StrategyContext
 from fathom.strategy.marketdata import LiveMarketData
+from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
 
 Side = Literal["flat", "long"]
@@ -92,6 +93,7 @@ class CexMaStrategy:
                         "price": price,
                         "bar_count": len(closes),
                         "target": target,
+                        "strategy_version": version_for(self.name),
                     },
                 )
             )
@@ -140,7 +142,11 @@ def _views_to_signals(
                     notional_usd=notional,
                     signal_key=f"cex_ma:{symbol}:long:{bar_count}:{price:.4f}",
                     quote_age_s=0.0,
-                    meta={"bar_count": bar_count, "event_key": view.event_key},
+                    meta={
+                        "bar_count": bar_count,
+                        "event_key": view.event_key,
+                        "strategy_version": view.meta.get("strategy_version", ""),
+                    },
                 )
             )
         elif qty_open > 0:
@@ -157,7 +163,11 @@ def _views_to_signals(
                     notional_usd=qty_open * price,
                     signal_key=f"cex_ma:{symbol}:flat:{bar_count}:{price:.4f}",
                     quote_age_s=0.0,
-                    meta={"bar_count": bar_count, "event_key": view.event_key},
+                    meta={
+                        "bar_count": bar_count,
+                        "event_key": view.event_key,
+                        "strategy_version": view.meta.get("strategy_version", ""),
+                    },
                 )
             )
     return out

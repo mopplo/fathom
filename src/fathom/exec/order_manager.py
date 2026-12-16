@@ -121,6 +121,7 @@ def submit_intent(
             status="rejected",
             reject_reason=decision.reason,
             signal_json=signal_json,
+            strategy_version=str(signal.meta.get("strategy_version") or ""),
         )
         if decision.reason == "daily_loss_limit":
             repos.halt_exec_strategy(engine.conn, signal.strategy, reason="daily_loss_limit")
@@ -141,6 +142,7 @@ def submit_intent(
         mode=mode,
         status="pending",
         signal_json=signal_json,
+        strategy_version=str(signal.meta.get("strategy_version") or ""),
     )
     engine.conn.commit()
 

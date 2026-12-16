@@ -1,0 +1,45 @@
+# Strategy sleeves. `version` is the hash of `params`, not this file's comments.
+
+[cex_ma]
+lane = "CRYPTO"
+cadence_seconds = 3600
+sleeve_usd = 50
+control = "cex_ma_paper"
+
+[cex_ma.params]
+fast = 20
+slow = 50
+interval = "1h"
+
+[cex_ma.promotion]
+min_samples = 20
+min_edge_after_cost = 0.0
+max_drawdown_pct = 25
+
+[pred_edge]
+lane = "PRED"
+cadence_seconds = 3600
+sleeve_usd = 25
+control = "pred_edge_paper"
+
+[pred_edge.params]
+min_edge = 0.08
+
+[pred_edge.promotion]
+min_samples = 100
+min_edge_after_cost = 0.02
+max_drawdown_pct = 10
+
+[polymarket_prob]
+lane = "PRED"
+cadence_seconds = 3600
+sleeve_usd = 25
+control = "polymarket_prob"
+
+[polymarket_prob.params]
+prompt = "v1"
+
+[polymarket_prob.promotion]
+min_samples = 100
+min_edge_after_cost = 0.02
+max_drawdown_pct = 10

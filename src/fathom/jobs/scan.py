@@ -13,6 +13,7 @@ from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.budget import BudgetBreaker
 from fathom.research.client import OpenCodeGoClient
 from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
+from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
 
 logger = logging.getLogger("fathom.scan")
@@ -136,7 +137,10 @@ def run(
                                     cost_usd=result.cost_usd,
                                     snapshot_id=snap_id,
                                     strategy=settings.strategy_polymarket,
-                                    strategy_version=settings.strategy_version,
+                                    strategy_version=version_for(
+                                        settings.strategy_polymarket,
+                                        settings.strategy_version,
+                                    ),
                                 )
                                 detail["forecasts"] += 1
                                 estimates_done += 1
@@ -173,7 +177,10 @@ def run(
                                     risk_reason=risk.reason,
                                     source="scan",
                                     strategy=settings.strategy_polymarket,
-                                    strategy_version=settings.strategy_version,
+                                    strategy_version=version_for(
+                                        settings.strategy_polymarket,
+                                        settings.strategy_version,
+                                    ),
                                 )
                                 if risk.allow:
                                     try:

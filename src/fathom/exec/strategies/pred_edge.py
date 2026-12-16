@@ -9,6 +9,7 @@ from fathom.exec.types import Signal
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.strategy.context import DictFeatures, StrategyContext
 from fathom.strategy.marketdata import MemoryMarketData
+from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
 
 
@@ -131,6 +132,7 @@ def collect_pred_edge_signals(
                     "edge": float(view.meta["p"]) - m,
                     "question": view.meta["question"],
                     "event_key": event_key,
+                    "strategy_version": version_for("pred_edge"),
                 },
             )
         )

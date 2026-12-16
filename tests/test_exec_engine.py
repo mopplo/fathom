@@ -29,9 +29,9 @@ def _signal(**kwargs) -> Signal:
 
 
 def _engine(monkeypatch, fake: FakeRepos, conn: FakeConn | None = None) -> ExecutionEngine:
-    monkeypatch.setattr("fathom.exec.engine.repos", fake)
+    del monkeypatch
     settings = Settings.model_validate({})
-    return ExecutionEngine(conn or FakeConn(), settings, paper=PaperAdapter(settings))
+    return ExecutionEngine(conn or FakeConn(), settings, paper=PaperAdapter(settings), store=fake)
 
 
 def test_mode_off_ignores_force_paper(monkeypatch):
@@ -122,9 +122,8 @@ def test_pending_committed_before_venue_failure(monkeypatch):
         "cooldown_seconds": 0,
     }
     conn = FakeConn()
-    monkeypatch.setattr("fathom.exec.engine.repos", fake)
     settings = Settings.model_validate({})
-    engine = ExecutionEngine(conn, settings, paper=_BoomAdapter())  # type: ignore[arg-type]
+    engine = ExecutionEngine(conn, settings, paper=_BoomAdapter(), store=fake)  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="venue down"):
         engine.process_signal(_signal())
     assert conn.commits >= 1

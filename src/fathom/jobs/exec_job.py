@@ -4,6 +4,7 @@ import argparse
 import logging
 import sys
 import time
+from datetime import UTC, datetime
 
 from fathom.core.config import get_settings
 from fathom.db import repos
@@ -15,6 +16,9 @@ from fathom.exec.reconcile import reconcile_live_crypto
 from fathom.exec.strategies import strategy_control_name
 from fathom.jobs.chain_scan import run_chain_scan
 from fathom.ledger.mark import mark_open_positions
+from fathom.runner.locks import try_strategy_lock, unlock_strategy
+from fathom.runner.scheduler import due_strategies
+from fathom.strategy.registry import find_spec, lane_for
 
 logger = logging.getLogger("fathom.exec_job")
 
@@ -46,47 +50,53 @@ def run_once(
 
                 for alias in strategies:
                     control = strategy_control_name(alias)
-                    ctrl = repos.get_exec_controls(conn, control)
-                    if ctrl is None:
-                        lane = "CRYPTO" if "cex" in control else "PRED"
-                        repos.upsert_exec_controls(conn, strategy=control, lane=lane)
+                    if not try_strategy_lock(conn, control):
+                        detail["strategies"][alias] = {"skipped": "locked"}
+                        continue
+                    try:
                         ctrl = repos.get_exec_controls(conn, control)
-                    assert ctrl is not None
+                        if ctrl is None:
+                            lane = lane_for(control)
+                            repos.upsert_exec_controls(conn, strategy=control, lane=lane)
+                            ctrl = repos.get_exec_controls(conn, control)
+                        assert ctrl is not None
 
-                    if live:
-                        gate = check_live_gate(
-                            conn,
-                            strategy=control,
-                            settings=settings,
-                            db_mode=str(ctrl["mode"]),
-                        )
-                        if not gate.allow:
-                            logger.error("live gate blocked %s: %s", control, gate.reason)
-                            detail["strategies"][alias] = {
-                                "error": f"live_gate:{gate.reason}"
-                            }
-                            continue
-                        if live_adapter is not None:
-                            rec = reconcile_live_crypto(
-                                conn, strategy=control, adapter=live_adapter
+                        if live:
+                            gate = check_live_gate(
+                                conn,
+                                strategy=control,
+                                settings=settings,
+                                db_mode=str(ctrl["mode"]),
                             )
-                            if not rec.ok:
+                            if not gate.allow:
+                                logger.error("live gate blocked %s: %s", control, gate.reason)
                                 detail["strategies"][alias] = {
-                                    "error": f"reconcile:{rec.reason}"
+                                    "error": f"live_gate:{gate.reason}"
                                 }
                                 continue
-                        if ctrl["halted"]:
                             if live_adapter is not None:
-                                live_adapter.cancel_all()
-                            # Continue into run_strategy: RiskGate is reduce-only
-                            # (buys blocked, sells allowed to flatten).
+                                rec = reconcile_live_crypto(
+                                    conn, strategy=control, adapter=live_adapter
+                                )
+                                if not rec.ok:
+                                    detail["strategies"][alias] = {
+                                        "error": f"reconcile:{rec.reason}"
+                                    }
+                                    continue
+                            if ctrl["halted"]:
+                                if live_adapter is not None:
+                                    live_adapter.cancel_all()
+                                # Continue into run_strategy: RiskGate is reduce-only
+                                # (buys blocked, sells allowed to flatten).
 
-                    result = engine.run_strategy(
-                        alias, force_mode=force_mode  # type: ignore[arg-type]
-                    )
-                    if live and ctrl["halted"]:
-                        result = {**result, "halted_reduce_only": True}
-                    detail["strategies"][alias] = result
+                        result = engine.run_strategy(
+                            alias, force_mode=force_mode  # type: ignore[arg-type]
+                        )
+                        if live and ctrl["halted"]:
+                            result = {**result, "halted_reduce_only": True}
+                        detail["strategies"][alias] = result
+                    finally:
+                        unlock_strategy(conn, control)
 
                 try:
                     detail["marks"] = mark_open_positions(conn, settings, repos)
@@ -190,8 +200,16 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.loop:
         last_chain = 0.0
+        last_run: dict[str, datetime] = {}
         while True:
-            code = run_once(strategies=strategies, mode=args.mode, live=args.live)
+            now = datetime.now(UTC)
+            due = due_strategies(strategies, last_run, now)
+            code = 0
+            if due:
+                code = run_once(strategies=due, mode=args.mode, live=args.live)
+                for name in due:
+                    spec = find_spec(name)
+                    last_run[spec.control if spec else name] = now
             if code not in (0, 1):
                 sys.exit(code)
             if with_chain:

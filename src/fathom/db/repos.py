@@ -271,6 +271,10 @@ def finish_job_run(
 
 
 def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
+    """Delete old market_snapshots that nothing references.
+
+    quote_history and kline_history are not touched.
+    """
     row = conn.execute(
         """
         WITH deleted AS (
@@ -694,35 +698,51 @@ def insert_exec_order(
     reject_reason: str = "",
     signal_json: dict[str, Any] | None = None,
     venue_order_id: str | None = None,
+    strategy_version: str | None = None,
 ) -> int:
+    columns = _exec_order_columns(conn)
+    fields = [
+        "client_order_id",
+        "strategy",
+        "lane",
+        "venue",
+        "symbol_or_market",
+        "side",
+        "qty",
+        "limit_price",
+        "notional_usd",
+        "mode",
+        "status",
+        "reject_reason",
+        "signal_json",
+        "venue_order_id",
+    ]
+    if strategy_version is not None and "strategy_version" in columns:
+        fields.append("strategy_version")
+    payload = {
+        "client_order_id": client_order_id,
+        "strategy": strategy,
+        "lane": lane,
+        "venue": venue,
+        "symbol_or_market": symbol_or_market,
+        "side": side,
+        "qty": qty,
+        "limit_price": limit_price,
+        "notional_usd": notional_usd,
+        "mode": mode,
+        "status": status,
+        "reject_reason": reject_reason,
+        "signal_json": json.dumps(signal_json or {}),
+        "venue_order_id": venue_order_id,
+        "strategy_version": strategy_version or "",
+    }
+    col_sql = ", ".join(fields)
+    val_sql = ", ".join(
+        f"%({name})s::jsonb" if name == "signal_json" else f"%({name})s" for name in fields
+    )
     row = conn.execute(
-        """
-        INSERT INTO exec_orders (
-          client_order_id, strategy, lane, venue, symbol_or_market, side, qty, limit_price,
-          notional_usd, mode, status, reject_reason, signal_json, venue_order_id
-        ) VALUES (
-          %(client_order_id)s, %(strategy)s, %(lane)s, %(venue)s, %(symbol_or_market)s,
-          %(side)s, %(qty)s, %(limit_price)s, %(notional_usd)s, %(mode)s, %(status)s,
-          %(reject_reason)s, %(signal_json)s::jsonb, %(venue_order_id)s
-        )
-        RETURNING id
-        """,
-        {
-            "client_order_id": client_order_id,
-            "strategy": strategy,
-            "lane": lane,
-            "venue": venue,
-            "symbol_or_market": symbol_or_market,
-            "side": side,
-            "qty": qty,
-            "limit_price": limit_price,
-            "notional_usd": notional_usd,
-            "mode": mode,
-            "status": status,
-            "reject_reason": reject_reason,
-            "signal_json": json.dumps(signal_json or {}),
-            "venue_order_id": venue_order_id,
-        },
+        f"INSERT INTO exec_orders ({col_sql}) VALUES ({val_sql}) RETURNING id",
+        payload,
     ).fetchone()
     assert row is not None
     return int(row["id"])
@@ -1123,4 +1143,98 @@ def settle_pred_exec_positions(
         )
         n += 1
     return n
+
+
+def latest_backtest_report(conn: psycopg.Connection, strategy: str) -> dict[str, Any] | None:
+    try:
+        conn.execute("SAVEPOINT fathom_backtest_report")
+        row = conn.execute(
+            """
+            SELECT report FROM backtest_runs
+            WHERE strategy = %s
+            ORDER BY id DESC
+            LIMIT 1
+            """,
+            (strategy,),
+        ).fetchone()
+        conn.execute("RELEASE SAVEPOINT fathom_backtest_report")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_backtest_report")
+        except Exception:
+            conn.rollback()
+        return None
+    if not row:
+        return None
+    report = row["report"]
+    return dict(report) if isinstance(report, dict) else None
+
+
+def load_kline_history(
+    conn: psycopg.Connection,
+    *,
+    instrument: str,
+    interval: str,
+    start: datetime,
+    end: datetime,
+) -> list[dict[str, Any]]:
+    try:
+        return list(
+            conn.execute(
+                """
+                SELECT open_time, close_time, close
+                FROM kline_history
+                WHERE instrument = %(instrument)s AND interval = %(interval)s
+                  AND close_time >= %(start)s AND close_time <= %(end)s
+                ORDER BY open_time
+                """,
+                {
+                    "instrument": instrument,
+                    "interval": interval,
+                    "start": start,
+                    "end": end,
+                },
+            ).fetchall()
+        )
+    except Exception:
+        conn.rollback()
+        return []
+
+
+def insert_backtest_run(
+    conn: psycopg.Connection,
+    *,
+    strategy: str,
+    strategy_version: str,
+    started_at: datetime,
+    finished_at: datetime,
+    params: dict[str, Any],
+    report: dict[str, Any],
+) -> int | None:
+    try:
+        row = conn.execute(
+            """
+            INSERT INTO backtest_runs (
+              strategy, strategy_version, started_at, finished_at, params, report
+            ) VALUES (
+              %(strategy)s, %(version)s, %(started)s, %(finished)s,
+              %(params)s::jsonb, %(report)s::jsonb
+            )
+            RETURNING id
+            """,
+            {
+                "strategy": strategy,
+                "version": strategy_version,
+                "started": started_at,
+                "finished": finished_at,
+                "params": json.dumps(params),
+                "report": json.dumps(report),
+            },
+        ).fetchone()
+    except Exception:
+        conn.rollback()
+        return None
+    if row is None:
+        return None
+    return int(row["id"])
 

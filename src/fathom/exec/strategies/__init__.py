@@ -24,8 +24,9 @@ def resolve_strategy(name: str) -> StrategyFn:
 
 def strategy_control_name(name: str) -> str:
     """Map CLI alias to exec_controls.strategy key."""
-    if name in ("cex_ma", "cex_ma_paper"):
-        return "cex_ma_paper"
-    if name in ("pred_edge", "pred_edge_paper"):
-        return "pred_edge_paper"
+    from fathom.strategy.registry import find_spec
+
+    spec = find_spec(name)
+    if spec is not None:
+        return spec.control
     return name

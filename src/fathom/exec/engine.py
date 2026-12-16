@@ -53,16 +53,18 @@ class ExecutionEngine:
         *,
         paper: PaperAdapter | None = None,
         live: BinanceLiveAdapter | None = None,
+        store: Any | None = None,
     ) -> None:
         self.conn = conn
         self.settings = settings
         self.paper = paper or PaperAdapter(settings)
         self.live = live
+        self.store = store if store is not None else repos
 
     def _ensure_controls(self, strategy: str, lane: str) -> ExecControls:
-        row = repos.get_exec_controls(self.conn, strategy)
+        row = self.store.get_exec_controls(self.conn, strategy)
         if row is None:
-            repos.upsert_exec_controls(
+            self.store.upsert_exec_controls(
                 self.conn,
                 strategy=strategy,
                 lane=lane,
@@ -82,12 +84,12 @@ class ExecutionEngine:
                     else ""
                 ),
             )
-            row = repos.get_exec_controls(self.conn, strategy)
+            row = self.store.get_exec_controls(self.conn, strategy)
             assert row is not None
         return _parse_controls(row)
 
     def _positions(self, strategy: str, mode: Mode) -> list[PositionView]:
-        rows = repos.list_exec_positions(self.conn, strategy=strategy, mode=mode)
+        rows = self.store.list_exec_positions(self.conn, strategy=strategy, mode=mode)
         return [
             PositionView(
                 strategy=r["strategy"],
@@ -138,7 +140,7 @@ class ExecutionEngine:
         fee_usd: float,
     ) -> float:
         """Apply fill to position ledger. Returns realized PnL for this fill."""
-        pos = repos.get_exec_position(self.conn, strategy, symbol, mode)
+        pos = self.store.get_exec_position(self.conn, strategy, symbol, mode)
         cur_qty = float(pos["qty"]) if pos else 0.0
         avg = float(pos["avg_price"]) if pos else 0.0
         realized = float(pos["realized_pnl_usd"]) if pos else 0.0
@@ -146,7 +148,7 @@ class ExecutionEngine:
             fill_realized = -fee_usd
             new_qty = cur_qty + qty
             new_avg = ((avg * cur_qty) + price * qty) / new_qty if new_qty else 0.0
-            repos.upsert_exec_position(
+            self.store.upsert_exec_position(
                 self.conn,
                 strategy=strategy,
                 lane=lane,
@@ -161,7 +163,7 @@ class ExecutionEngine:
 
         fill_realized = (price - avg) * qty - fee_usd
         new_qty = max(0.0, cur_qty - qty)
-        repos.upsert_exec_position(
+        self.store.upsert_exec_position(
             self.conn,
             strategy=strategy,
             lane=lane,
@@ -195,7 +197,7 @@ class ExecutionEngine:
                 logger.warning("live gate failed (%s); falling back to paper", gate.reason)
 
         intent = self._signal_to_intent(signal, mode, controls)
-        return submit_intent(self, intent, signal, mode, controls, repos)
+        return submit_intent(self, intent, signal, mode, controls, self.store)
 
     def collect_signals(self, strategy_alias: str) -> list[Signal]:
         control_name = strategy_control_name(strategy_alias)
@@ -203,12 +205,12 @@ class ExecutionEngine:
         if control_name == "cex_ma_paper":
             positions = {
                 p["symbol_or_market"]: p
-                for p in repos.list_exec_positions(self.conn, strategy=control_name)
+                for p in self.store.list_exec_positions(self.conn, strategy=control_name)
             }
             # Also merge legacy paper positions
             for sym in self.settings.paper_symbol_list:
                 if sym not in positions:
-                    legacy = repos.get_paper_position(self.conn, sym, control_name)
+                    legacy = self.store.get_paper_position(self.conn, sym, control_name)
                     if legacy:
                         positions[sym] = {
                             "symbol_or_market": sym,
@@ -217,8 +219,8 @@ class ExecutionEngine:
                         }
             return fn(settings=self.settings, positions=positions)
         if control_name == "pred_edge_paper":
-            open_m = repos.list_open_pred_exec_markets(self.conn, control_name)
-            exposure = repos.get_open_exposure_usd(self.conn)
+            open_m = self.store.list_open_pred_exec_markets(self.conn, control_name)
+            exposure = self.store.get_open_exposure_usd(self.conn)
             return fn(
                 settings=self.settings,
                 conn=self.conn,
