@@ -43,7 +43,9 @@ def check(
     if controls.mode != intent.mode:
         return GateReject(reason="mode_mismatch")
     # Reduce-only: halt and daily loss block new risk (buys), not exits (sells).
-    if controls.halted and intent.side == "buy":
+    # Paper ignores loss halts so a trial can keep trading; kill and pause still block.
+    loss_halt = controls.halt_reason in {"daily_loss_limit", "drawdown"}
+    if controls.halted and intent.side == "buy" and not (intent.mode == "paper" and loss_halt):
         return GateReject(reason=f"halted:{controls.halt_reason or 'manual'}")
 
     if controls.symbol_whitelist and intent.symbol_or_market.upper() not in {
@@ -55,7 +57,11 @@ def check(
     if intent.quote_age_s > MAX_QUOTE_AGE_S:
         return GateReject(reason="stale_quote")
 
-    if intent.side == "buy" and today_pnl <= -abs(controls.daily_loss_limit_usd):
+    if (
+        intent.mode != "paper"
+        and intent.side == "buy"
+        and today_pnl <= -abs(controls.daily_loss_limit_usd)
+    ):
         return GateReject(reason="daily_loss_limit")
 
     if intent.notional_usd > controls.max_order_usd + 1e-9:

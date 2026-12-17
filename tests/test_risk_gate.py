@@ -95,8 +95,24 @@ def test_reject_stale_quote():
     assert not d.ok and d.reason == "stale_quote"
 
 
-def test_reject_daily_loss():
-    d = check(_intent(), controls=_controls(), positions=[], today_pnl=-5.0)
+def test_paper_ignores_daily_loss_and_an_existing_loss_halt():
+    assert check(_intent(), controls=_controls(), positions=[], today_pnl=-5.0).ok
+    halted = check(
+        _intent(),
+        controls=_controls(halted=True, halt_reason="daily_loss_limit"),
+        positions=[],
+        today_pnl=-20.0,
+    )
+    assert halted.ok
+
+
+def test_live_rejects_daily_loss():
+    d = check(
+        _intent(mode="live"),
+        controls=_controls(mode="live"),
+        positions=[],
+        today_pnl=-5.0,
+    )
     assert not d.ok and d.reason == "daily_loss_limit"
 
 

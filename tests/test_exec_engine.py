@@ -130,7 +130,7 @@ def test_pending_committed_before_venue_failure(monkeypatch):
     assert fake.orders[0]["status"] == "pending"
 
 
-def test_open_loss_blocks_new_buys(monkeypatch):
+def test_paper_open_loss_does_not_block_buys(monkeypatch):
     fake = FakeRepos()
     fake.controls["cex_ma_paper"] = {
         "strategy": "cex_ma_paper",
@@ -159,9 +159,8 @@ def test_open_loss_blocks_new_buys(monkeypatch):
     result = engine.process_signal(
         _signal(meta={"marks": {"ETHUSDT": 90}}, signal_key="cex_ma:BTCUSDT:long:2")
     )
-    assert result["status"] == "rejected"
-    assert result["reason"] == "daily_loss_limit"
-    assert fake.controls["cex_ma_paper"]["halted"]
+    assert result["status"] != "rejected"
+    assert not fake.controls["cex_ma_paper"]["halted"]
 
 
 def test_book_partial_fill_updates_position_with_filled_qty(monkeypatch):

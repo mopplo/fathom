@@ -62,7 +62,7 @@ def mark_open_positions(conn, settings, repos) -> dict:
             detail["snapshots"] += 1
         today = float(repos.today_exec_pnl(conn, strategy, mode))
         limit = float(controls.get("daily_loss_limit_usd") or 0)
-        if maybe_halt_on_drawdown(
+        if mode != "paper" and maybe_halt_on_drawdown(
             conn,
             repos,
             strategy=strategy,
