@@ -46,6 +46,7 @@
   cursor: pointer;
 }
 .ov-list li:hover { color: var(--accent); }
+.ov-list.blotter { max-height: 28rem; overflow: auto; }
 .ov-card table {
   width: 100%;
   border-collapse: collapse;
