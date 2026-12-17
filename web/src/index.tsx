@@ -581,13 +581,24 @@ app.get("/api/equity", async (c) => {
 
 app.get("/api/orders", async (c) => {
   const db = supabase(c.env);
-  const { data, error } = await db
-    .from("exec_orders")
-    .select("*")
-    .order("created_at", { ascending: false })
-    .limit(80);
-  if (error) return c.json({ orders: [], error: error.message });
-  return c.json({ orders: data ?? [] });
+  const pageSize = 1000;
+  const orders: Record<string, unknown>[] = [];
+  let from = 0;
+  let total: number | null = null;
+  for (;;) {
+    const { data, error, count } = await db
+      .from("exec_orders")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error) return c.json({ orders: [], total: 0, error: error.message });
+    if (total == null) total = count ?? null;
+    const rows = data ?? [];
+    orders.push(...rows);
+    if (rows.length < pageSize || orders.length >= 20000) break;
+    from += pageSize;
+  }
+  return c.json({ orders, total: total ?? orders.length });
 });
 
 app.get("/api/backtests", async (c) => {

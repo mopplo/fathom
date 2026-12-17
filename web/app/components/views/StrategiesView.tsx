@@ -128,19 +128,21 @@ export function StrategiesView() {
         )}
       </section>
       <section class="ov-card" style={{ gridColumn: "span 2" }}>
-        <div class="section-h">BLOTTER</div>
+        <div class="section-h">BLOTTER · {orders.length}</div>
         {orders.length === 0 ? (
           <EmptyState title="NO_ORDERS" reason="No exec_orders yet" />
         ) : (
-          <ul class="ov-list">
-            {orders.slice(0, 40).map((order) => {
+          <ul class="ov-list blotter">
+            {orders.map((order) => {
               const id = String(order.id);
               const open = openOrder === id;
+              const when = String(order.created_at ?? "").replace("T", " ").slice(0, 16);
               return (
                 <li key={id} onClick={() => setOpenOrder(open ? "" : id)}>
                   <div class="q">
-                    {String(order.strategy)} {String(order.side)} {String(order.symbol_or_market)} ·{" "}
-                    {String(order.status)}
+                    {when} · {String(order.strategy)} {String(order.side)}{" "}
+                    {String(order.symbol_or_market)} · {String(order.status)}
+                    {order.reject_reason ? ` · ${String(order.reject_reason)}` : ""}
                   </div>
                   <div class="meta">
                     qty {String(order.qty)} · px {String(order.limit_price)} · {String(order.mode)}
