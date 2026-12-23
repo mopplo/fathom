@@ -1253,12 +1253,17 @@ def list_chain_pairs_needing_eval(
             """
             SELECT DISTINCT chain_id, pair_address
             FROM chain_signals
-            WHERE created_at >= NOW() - INTERVAL '36 hours'
-              AND created_at <= NOW() - INTERVAL '55 minutes'
+            WHERE created_at >= NOW() - INTERVAL '27 hours'
               AND (
-                ret_1h IS NULL
-                OR (created_at <= NOW() - INTERVAL '4 hours' AND ret_4h IS NULL)
-                OR (created_at <= NOW() - INTERVAL '24 hours' AND ret_24h IS NULL)
+                (ret_1h IS NULL
+                  AND created_at BETWEEN NOW() - INTERVAL '90 minutes'
+                                     AND NOW() - INTERVAL '55 minutes')
+                OR (ret_4h IS NULL
+                  AND created_at BETWEEN NOW() - INTERVAL '5 hours'
+                                     AND NOW() - INTERVAL '230 minutes')
+                OR (ret_24h IS NULL
+                  AND created_at BETWEEN NOW() - INTERVAL '27 hours'
+                                     AND NOW() - INTERVAL '23 hours')
               )
             LIMIT %s
             """,
@@ -1280,14 +1285,17 @@ def backfill_chain_signal_returns(conn: psycopg.Connection) -> dict[str, int]:
     entry_expr = (
         "COALESCE(s.entry_price_usd, NULLIF(s.snapshot->>'price_usd', '')::double precision)"
     )
+    # (column, min age before marking, max age to still mark). A price only counts as the
+    # +Nh mark if chain_pairs.updated_at falls inside that window, so old signals are never
+    # evaluated with a much later price.
     horizons = [
-        ("ret_1h", "1 hour", "45 minutes"),
-        ("ret_4h", "4 hours", "3 hours"),
-        ("ret_24h", "24 hours", "20 hours"),
+        ("ret_1h", "1 hour", "55 minutes", "90 minutes"),
+        ("ret_4h", "4 hours", "230 minutes", "5 hours"),
+        ("ret_24h", "24 hours", "23 hours", "27 hours"),
     ]
     try:
         conn.execute("SAVEPOINT fathom_chain_backfill")
-        for col, age_iv, fresh_iv in horizons:
+        for col, _age_iv, lo_iv, hi_iv in horizons:
             cur = conn.execute(
                 f"""
                 UPDATE chain_signals s
@@ -1298,8 +1306,8 @@ def backfill_chain_signal_returns(conn: psycopg.Connection) -> dict[str, int]:
                 WHERE p.chain_id = s.chain_id
                   AND p.pair_address = s.pair_address
                   AND s.{col} IS NULL
-                  AND s.created_at <= NOW() - INTERVAL '{age_iv}'
-                  AND p.updated_at >= s.created_at + INTERVAL '{fresh_iv}'
+                  AND p.updated_at >= s.created_at + INTERVAL '{lo_iv}'
+                  AND p.updated_at <= s.created_at + INTERVAL '{hi_iv}'
                   AND p.price_usd IS NOT NULL AND p.price_usd > 0
                   AND {entry_expr} IS NOT NULL AND {entry_expr} > 0
                 """
