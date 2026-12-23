@@ -14,6 +14,7 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+COPY config ./config
 
 RUN pip install --upgrade pip \
   && pip install ".[live]"
@@ -21,6 +22,7 @@ RUN pip install --upgrade pip \
 # Defaults: paper loop (safe). Override with EXEC_ARGS for live.
 ENV EXEC_ARGS="--mode paper --strategies cex_ma,pred_edge --loop" \
     EXEC_LIVE_ENABLED=0 \
-    BINANCE_TESTNET=1
+    BINANCE_TESTNET=1 \
+    FATHOM_STRATEGIES=/app/config/strategies.toml
 
 CMD ["sh", "-c", "exec fathom-exec $EXEC_ARGS"]
