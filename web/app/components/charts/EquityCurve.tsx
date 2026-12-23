@@ -11,8 +11,8 @@ function coords(values: number[], width: number, height: number) {
 
 export function EquityCurve({
   series,
-  width = 280,
-  height = 72,
+  width = 480,
+  height = 84,
   shadeDrawdown = false,
 }: {
   series: { t: string; equity: number }[];
@@ -22,11 +22,17 @@ export function EquityCurve({
 }) {
   const values = series.map((point) => point.equity);
   if (!values.length) {
-    return <div class="placeholder">No marks yet — the curve appears after equity snapshots</div>;
+    return (
+      <div class="empty-inline">
+        Awaiting mark-to-market snapshots — Fly writes marks after each tick
+      </div>
+    );
   }
+  const first = values[0] ?? 0;
   const last = values[values.length - 1] ?? 0;
-  const stroke = last >= (values[0] ?? 0) ? "var(--ok)" : "var(--bad)";
-  let peak = values[0] ?? 0;
+  const delta = last - first;
+  const stroke = delta >= 0 ? "var(--ok)" : "var(--bad)";
+  let peak = first;
   const peaks = values.map((value) => {
     peak = Math.max(peak, value);
     return peak;
@@ -35,18 +41,32 @@ export function EquityCurve({
   const peakLine = coords(peaks, width, height);
   const area = [...peakLine, ...[...line].reverse()].map(([x, y]) => `${x},${y}`).join(" ");
   return (
-    <div>
-      <div class="meta" style={{ marginBottom: "0.25rem" }}>
-        equity <strong class={stroke === "var(--ok)" ? "ok" : "bad"}>{last.toFixed(2)}</strong>
+    <div class="eq-curve-wrap">
+      <div class="meta" style={{ marginBottom: "0.3rem" }}>
+        mark <strong>${last.toFixed(2)}</strong>
         {" · "}
-        {values.length} marks
+        window{" "}
+        <span class={delta >= 0 ? "ok" : "bad"}>
+          {delta >= 0 ? "+" : ""}
+          {delta.toFixed(2)}
+        </span>
+        {" · "}
+        {values.length} pts
       </div>
-      <svg width={width} height={height} class="sparkline" aria-label="equity curve">
-        {shadeDrawdown ? <polygon points={area} fill="rgba(239, 106, 76, 0.18)" /> : null}
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        width="100%"
+        height={height}
+        preserveAspectRatio="none"
+        class="sparkline"
+        aria-label="equity curve"
+      >
+        {shadeDrawdown ? <polygon points={area} fill="rgba(239, 106, 76, 0.16)" /> : null}
         <polyline
           fill="none"
           stroke={stroke}
           stroke-width="1.5"
+          vector-effect="non-scaling-stroke"
           points={line.map(([x, y]) => `${x},${y}`).join(" ")}
         />
       </svg>

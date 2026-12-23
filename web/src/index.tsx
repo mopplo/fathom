@@ -1,7 +1,18 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
 import { supabase } from "./db";
-import { hoursToEnd, laneForVenue, liveEdge, parseClobTokenIds } from "./board";
+import {
+  buildDeskAlerts,
+  collapseRecentOrders,
+  computePredCalibration,
+  enrichOpenPositions,
+  hoursToEnd,
+  laneForVenue,
+  liveEdge,
+  parseClobTokenIds,
+  summarizeChainSignals,
+  summarizeStrategyEquity,
+} from "./board";
 import {
   isAllowedChat,
   parseCallbackData,
@@ -170,17 +181,25 @@ app.get("/api/board", async (c) => {
 
 app.get("/api/crypto", async (c) => {
   const db = supabase(c.env);
-  const [{ data: execPositions }, { data: paperPositions }, { data: fills }, { data: execFills }] =
-    await Promise.all([
-      db.from("exec_positions").select("*").eq("lane", "CRYPTO"),
-      db.from("paper_positions").select("*"),
-      db.from("paper_fills").select("*").order("created_at", { ascending: false }).limit(50),
-      db
-        .from("exec_fills")
-        .select("*, exec_orders!inner(side,symbol_or_market,lane,strategy,mode)")
-        .order("created_at", { ascending: false })
-        .limit(50),
-    ]);
+  const [
+    { data: controls },
+    { data: execPositions },
+    { data: paperPositions },
+    { data: fills },
+    { data: execFills },
+    { data: snapshots },
+  ] = await Promise.all([
+    db.from("exec_controls").select("*").eq("lane", "CRYPTO"),
+    db.from("exec_positions").select("*").eq("lane", "CRYPTO"),
+    db.from("paper_positions").select("*"),
+    db.from("paper_fills").select("*").order("created_at", { ascending: false }).limit(50),
+    db
+      .from("exec_fills")
+      .select("*, exec_orders(side,symbol_or_market,lane,strategy,mode)")
+      .order("created_at", { ascending: false })
+      .limit(50),
+    db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(500),
+  ]);
   const positions =
     (execPositions ?? []).length > 0
       ? (execPositions ?? []).map((p) => ({
@@ -193,22 +212,26 @@ app.get("/api/crypto", async (c) => {
           realized_pnl_usd: p.realized_pnl_usd,
         }))
       : (paperPositions ?? []);
-  let equity = 0;
   const fillRows = (fills ?? []).length
     ? fills ?? []
     : (execFills ?? []).map((f) => {
         const o = f.exec_orders as { side?: string } | null;
         return {
-          side: o?.side ?? "buy",
+          side: String(f.side || o?.side || "buy"),
           price: f.price,
           qty: f.qty,
           fee_usd: f.fee_usd,
         };
       });
-  for (const f of fillRows) {
-    const signed = f.side === "sell" ? 1 : -1;
-    equity += signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
-  }
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const { summaryByStrategy } = summarizeStrategyEquity({
+    controls: controls ?? [],
+    snapshots: snapshots ?? [],
+    positions: execPositions ?? [],
+    dayIso: todayStart.toISOString(),
+  });
+  const equity = Object.values(summaryByStrategy).reduce((sum, s) => sum + s.equity_usd, 0);
   const symbols = ["BTCUSDT", "ETHUSDT"];
   return c.json({
     lane: "CRYPTO",
@@ -268,6 +291,7 @@ app.get("/api/overview", async (c) => {
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
   const dayIso = todayStart.toISOString();
+  const sevenDaysIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
 
   const [
     lastScan,
@@ -284,7 +308,15 @@ app.get("/api/overview", async (c) => {
     { count: candidatesAll },
     { count: forecastsAll },
     { data: outcomes },
-    { data: recentOrders },
+    { data: recentOrdersRaw },
+    { data: controls },
+    { data: positions },
+    { data: snapshots },
+    { data: markets },
+    { data: recentCandidates },
+    { data: recentForecasts },
+    { data: backtestRuns },
+    { data: chainSignals7d },
   ] = await Promise.all([
     // Per-name latest — exec ticks every ~1m and would drown scan/settle in a global LIMIT 40.
     latestJob(db, "scan"),
@@ -300,8 +332,34 @@ app.get("/api/overview", async (c) => {
     db.from("chain_signals").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
     db.from("candidates").select("*", { count: "exact", head: true }),
     db.from("forecasts").select("*", { count: "exact", head: true }),
-    db.from("outcomes").select("brier_ai,brier_market"),
-    db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(10),
+    db.from("outcomes").select("market_id,brier_ai,brier_market"),
+    db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
+    db.from("exec_controls").select("*").order("strategy"),
+    db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
+    db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(800),
+    db.from("markets").select("market_id,question,category").limit(600),
+    db
+      .from("candidates")
+      .select("market_id,question,yes_price,category,created_at")
+      .eq("venue", "polymarket")
+      .order("created_at", { ascending: false })
+      .limit(120),
+    db
+      .from("forecasts")
+      .select("market_id,p,m,confidence,created_at")
+      .order("created_at", { ascending: false })
+      .limit(120),
+    db
+      .from("backtest_runs")
+      .select("id,strategy,strategy_version,report,created_at")
+      .order("id", { ascending: false })
+      .limit(30),
+    db
+      .from("chain_signals")
+      .select("*")
+      .gte("created_at", sevenDaysIso)
+      .order("created_at", { ascending: false })
+      .limit(1000),
   ]);
 
   const lastExec = lastExecLive ?? lastExecPaper ?? lastCexPaper;
@@ -320,9 +378,7 @@ app.get("/api/overview", async (c) => {
         ? "No scan has run yet — enable GitHub Action scan or run fathom-scan"
         : candToday === 0
           ? `0 candidates today${
-              lastScan
-                ? ` · last scan ${scanMin?.toFixed(0) ?? "?"}m ago`
-                : ""
+              lastScan ? ` · last scan ${scanMin?.toFixed(0) ?? "?"}m ago` : ""
             }${
               scanDetail.reject_price_band != null
                 ? ` (reject_price_band ${String(scanDetail.reject_price_band)})`
@@ -331,56 +387,274 @@ app.get("/api/overview", async (c) => {
           : fcstToday === 0
             ? `Have ${candToday} candidates today but 0 forecasts (LLM budget or errors)`
             : "PRED has data — open the lane",
-    CRYPTO: "CRYPTO waits for MA cross on BTC/ETH (most ticks have 0 signals)",
-    CHAIN:
-      !lastChain
-        ? "No chain_scan yet — Fly loop with --with-chain or run fathom-chain-scan"
-        : (chainSignalsToday ?? 0) === 0
-          ? `Last chain_scan ${chainMin?.toFixed(0) ?? "?"}m ago; 0 signals today (filters may be tight)`
-          : "CHAIN has signals — open the lane",
+    CRYPTO: "CRYPTO waits for closed-bar trend cross on BTC/ETH",
+    CHAIN: !lastChain
+      ? "No chain_scan yet — Fly loop with --with-chain or run fathom-chain-scan"
+      : (chainSignalsToday ?? 0) === 0
+        ? `Last chain_scan ${chainMin?.toFixed(0) ?? "?"}m ago; 0 signals today`
+        : "CHAIN has signals — open the lane",
   };
 
-  const rows = outcomes ?? [];
-  const n = rows.length;
-  const avgAi = n ? rows.reduce((s, r) => s + Number(r.brier_ai), 0) / n : null;
-  const avgM = n ? rows.reduce((s, r) => s + Number(r.brier_market), 0) / n : null;
+  const marketQuestions = new Map<string, string>();
+  const marketCategory = new Map<string, string>();
+  for (const m of markets ?? []) {
+    const mid = String(m.market_id ?? "");
+    if (!mid) continue;
+    if (m.question) marketQuestions.set(mid, String(m.question));
+    if (m.category) marketCategory.set(mid, String(m.category));
+  }
+  const predYesPrices = new Map<string, number>();
+  for (const cand of recentCandidates ?? []) {
+    const mid = String(cand.market_id ?? "");
+    if (!mid) continue;
+    if (cand.question && !marketQuestions.has(mid)) {
+      marketQuestions.set(mid, String(cand.question));
+    }
+    if (cand.category && !marketCategory.has(mid)) {
+      marketCategory.set(mid, String(cand.category));
+    }
+    if (!predYesPrices.has(mid) && cand.yes_price != null) {
+      predYesPrices.set(mid, Number(cand.yes_price));
+    }
+  }
+
+  const outcomeRows = (outcomes ?? []).map((r) => ({
+    brier_ai: r.brier_ai,
+    brier_market: r.brier_market,
+    category: marketCategory.get(String(r.market_id ?? "")) ?? "",
+  }));
+  const predCal = computePredCalibration(outcomeRows);
+
+  // Calibrated actionable PRED opportunities (positive net edge after 1.5% cost only)
+  const latestFcst = new Map<string, { p: number; m: number; confidence: number }>();
+  for (const f of recentForecasts ?? []) {
+    const mid = String(f.market_id ?? "");
+    if (mid && !latestFcst.has(mid)) {
+      latestFcst.set(mid, {
+        p: Number(f.p),
+        m: Number(f.m),
+        confidence: Number(f.confidence ?? 0),
+      });
+    }
+  }
+  const topPositivePred: Array<{
+    market_id: string;
+    question: string;
+    side: "YES" | "NO";
+    p_raw: number;
+    p_cal: number;
+    m: number;
+    net_edge: number;
+  }> = [];
+  const seenCandMarket = new Set<string>();
+  for (const cand of recentCandidates ?? []) {
+    const mid = String(cand.market_id ?? "");
+    if (!mid || seenCandMarket.has(mid)) continue;
+    seenCandMarket.add(mid);
+    const fc = latestFcst.get(mid);
+    if (!fc) continue;
+    const m = Number(cand.yes_price ?? fc.m);
+    const cat = String(cand.category || marketCategory.get(mid) || "");
+    const bucket = cat && predCal.by_category[cat]?.n >= 10 ? predCal.by_category[cat] : predCal;
+    const pCal = m + bucket.shrinkage_w * (fc.p - m);
+    const netEdge = Math.abs(pCal - m) - 0.015;
+    if (netEdge > 0) {
+      topPositivePred.push({
+        market_id: mid,
+        question: String(cand.question || marketQuestions.get(mid) || mid),
+        side: pCal >= m ? "YES" : "NO",
+        p_raw: fc.p,
+        p_cal: pCal,
+        m,
+        net_edge: netEdge,
+      });
+    }
+  }
+  topPositivePred.sort((a, b) => b.net_edge - a.net_edge);
+
+  // Portfolio & equity curves
+  const { equityByStrategy, summaryByStrategy } = summarizeStrategyEquity({
+    controls: controls ?? [],
+    snapshots: snapshots ?? [],
+    positions: positions ?? [],
+    dayIso,
+  });
+  const strategyList = Object.values(summaryByStrategy);
+  const totalPortfolio = strategyList.reduce(
+    (acc, s) => ({
+      bankroll_usd: acc.bankroll_usd + s.bankroll_usd,
+      equity_usd: acc.equity_usd + s.equity_usd,
+      realized_usd: acc.realized_usd + s.realized_usd,
+      unrealized_usd: acc.unrealized_usd + s.unrealized_usd,
+      today_pnl_usd: acc.today_pnl_usd + s.today_pnl_usd,
+    }),
+    { bankroll_usd: 0, equity_usd: 0, realized_usd: 0, unrealized_usd: 0, today_pnl_usd: 0 },
+  );
+
+  // Build combined "ALL" equity series by carrying latest equity per strategy forward
+  const latestEqByStrat = new Map<string, number>();
+  for (const s of strategyList) {
+    latestEqByStrat.set(s.strategy, s.bankroll_usd);
+  }
+  const allPoints: { t: string; equity: number }[] = [];
+  for (const snap of snapshots ?? []) {
+    const st = String(snap.strategy ?? "");
+    if (!st) continue;
+    latestEqByStrat.set(st, Number(snap.cash ?? 0) + Number(snap.mtm_value ?? 0));
+    let sumEq = 0;
+    for (const v of latestEqByStrat.values()) sumEq += v;
+    allPoints.push({ t: String(snap.ts ?? ""), equity: sumEq });
+  }
+  const equitySeries = { ALL: allPoints, ...equityByStrategy };
+
+  // Infer latest crypto marks when a single open spot position exists on a strategy
+  const cryptoMarks = new Map<string, number>();
+  for (const p of positions ?? []) {
+    if (String(p.lane) !== "CRYPTO" || !(Number(p.qty ?? 0) > 0)) continue;
+    const st = String(p.strategy ?? "");
+    const openSameStrat = (positions ?? []).filter(
+      (x) => String(x.strategy ?? "") === st && Number(x.qty ?? 0) > 0,
+    );
+    const snapPts = (snapshots ?? []).filter((s) => String(s.strategy ?? "") === st);
+    const lastSnap = snapPts.length ? snapPts[snapPts.length - 1] : null;
+    if (openSameStrat.length === 1 && lastSnap && Number(lastSnap.mtm_value ?? 0) > 0) {
+      cryptoMarks.set(String(p.symbol_or_market), Number(lastSnap.mtm_value) / Number(p.qty));
+    }
+  }
+
+  const openPositions = enrichOpenPositions({
+    positions: positions ?? [],
+    marketQuestions,
+    predYesPrices,
+    cryptoMarks,
+  });
+
+  // Backtest evidence (with cex_ma <-> cex_ma_paper alias support)
+  const latestBacktest = new Map<string, Record<string, unknown>>();
+  for (const run of backtestRuns ?? []) {
+    const st = String(run.strategy ?? "");
+    if (st && !latestBacktest.has(st)) latestBacktest.set(st, run);
+  }
+  const resolveBacktest = (name: string) =>
+    latestBacktest.get(name) ??
+    (name === "cex_ma_paper" ? latestBacktest.get("cex_ma") : undefined);
+
+  const cryptoEvidence: Array<{
+    strategy: string;
+    version: string | null;
+    trades: number | null;
+    pnl: number | null;
+    benchmark_pnl: number | null;
+    excess_pnl: number | null;
+    max_drawdown: number | null;
+    created_at: string | null;
+  }> = [];
+  for (const ctrl of controls ?? []) {
+    if (String(ctrl.lane) !== "CRYPTO") continue;
+    const name = String(ctrl.strategy);
+    const run = resolveBacktest(name);
+    const rep = (run?.report ?? null) as Record<string, unknown> | null;
+    cryptoEvidence.push({
+      strategy: name,
+      version: run ? String(run.strategy_version ?? "") : null,
+      trades: rep?.trades != null ? Number(rep.trades) : null,
+      pnl: rep?.pnl != null ? Number(rep.pnl) : null,
+      benchmark_pnl: rep?.benchmark_pnl != null ? Number(rep.benchmark_pnl) : null,
+      excess_pnl: rep?.excess_pnl != null ? Number(rep.excess_pnl) : null,
+      max_drawdown: rep?.max_drawdown != null ? Number(rep.max_drawdown) : null,
+      created_at: run ? String(run.created_at ?? "") : null,
+    });
+  }
+
+  const chainEvidence = summarizeChainSignals(chainSignals7d ?? []);
+
+  const heartbeats = {
+    scan: {
+      status: lastScan?.status ?? null,
+      at: lastScan?.finished_at || lastScan?.started_at || null,
+      age_min: scanMin,
+      health: jobHealth(lastScan?.status, scanMin, 180),
+      detail: lastScan?.detail ?? null,
+      error: lastScan?.error ?? null,
+    },
+    exec: {
+      status: lastExec?.status ?? null,
+      at: lastExec?.finished_at || lastExec?.started_at || null,
+      age_min: execMin,
+      health: jobHealth(lastExec?.status, execMin, 5),
+      detail: lastExec?.detail ?? null,
+      error: lastExec?.error ?? null,
+    },
+    settle: {
+      status: lastSettle?.status ?? null,
+      at: lastSettle?.finished_at || lastSettle?.started_at || null,
+      age_min: settleMin,
+      health: jobHealth(lastSettle?.status, settleMin, 1440),
+      detail: lastSettle?.detail ?? null,
+      error: lastSettle?.error ?? null,
+    },
+    chain: {
+      status: lastChain?.status ?? null,
+      at: lastChain?.finished_at || lastChain?.started_at || null,
+      age_min: chainMin,
+      health: jobHealth(lastChain?.status, chainMin, 15),
+      detail: lastChain?.detail ?? null,
+      error: lastChain?.error ?? null,
+    },
+  };
+
+  const alerts = buildDeskAlerts({
+    controls: controls ?? [],
+    openPositions,
+    predCalibration: predCal,
+    heartbeats,
+  });
+
+  const promotion = (controls ?? []).map((ctrl) => {
+    const name = String(ctrl.strategy);
+    const lane = String(ctrl.lane || "CRYPTO");
+    const promo = PROMOTION[name] ?? { min_samples: 20, max_drawdown_pct: 25 };
+    const run = resolveBacktest(name);
+    const rep = (run?.report ?? null) as Record<string, unknown> | null;
+    const btTrades = rep?.trades != null ? Number(rep.trades) : 0;
+    const samples = lane === "PRED" ? Math.max(btTrades, predCal.n) : btTrades;
+    const maxDdPct = rep?.max_drawdown != null ? Number(rep.max_drawdown) * 100 : null;
+    const edgeOk =
+      lane === "PRED"
+        ? (predCal.skill ?? -1) > 0
+        : rep?.excess_pnl != null
+          ? Number(rep.excess_pnl) > 0
+          : rep?.pnl != null
+            ? Number(rep.pnl) > 0
+            : false;
+    const ddOk = maxDdPct == null || maxDdPct <= promo.max_drawdown_pct;
+    const stage =
+      String(ctrl.mode) === "live"
+        ? "LIVE"
+        : samples >= promo.min_samples && ddOk && edgeOk
+          ? "READY"
+          : samples > 0
+            ? "PAPER"
+            : "RESEARCH";
+    return {
+      strategy: name,
+      lane,
+      mode: String(ctrl.mode || "paper"),
+      halted: Boolean(ctrl.halted),
+      samples,
+      min_samples: promo.min_samples,
+      max_drawdown_pct: maxDdPct,
+      limit_drawdown_pct: promo.max_drawdown_pct,
+      edge_ok: edgeOk,
+      stage,
+    };
+  });
+
+  const recentOrders = collapseRecentOrders(recentOrdersRaw ?? [], marketQuestions).slice(0, 12);
 
   return c.json({
     generated_at: new Date().toISOString(),
-    heartbeats: {
-      scan: {
-        status: lastScan?.status ?? null,
-        at: lastScan?.finished_at || lastScan?.started_at || null,
-        age_min: scanMin,
-        health: jobHealth(lastScan?.status, scanMin, 180),
-        detail: lastScan?.detail ?? null,
-        error: lastScan?.error ?? null,
-      },
-      exec: {
-        status: lastExec?.status ?? null,
-        at: lastExec?.finished_at || lastExec?.started_at || null,
-        age_min: execMin,
-        health: jobHealth(lastExec?.status, execMin, 5),
-        detail: lastExec?.detail ?? null,
-        error: lastExec?.error ?? null,
-      },
-      settle: {
-        status: lastSettle?.status ?? null,
-        at: lastSettle?.finished_at || lastSettle?.started_at || null,
-        age_min: settleMin,
-        health: jobHealth(lastSettle?.status, settleMin, 1440),
-        detail: lastSettle?.detail ?? null,
-        error: lastSettle?.error ?? null,
-      },
-      chain: {
-        status: lastChain?.status ?? null,
-        at: lastChain?.finished_at || lastChain?.started_at || null,
-        age_min: chainMin,
-        health: jobHealth(lastChain?.status, chainMin, 15),
-        detail: lastChain?.detail ?? null,
-        error: lastChain?.error ?? null,
-      },
-    },
+    heartbeats,
     funnel: {
       candidates_today: candidatesToday ?? 0,
       forecasts_today: forecastsToday ?? 0,
@@ -392,12 +666,31 @@ app.get("/api/overview", async (c) => {
     },
     empty_reasons: emptyReasons,
     calibration: {
-      n,
-      mean_brier_ai: avgAi,
-      mean_brier_market: avgM,
-      ai_beats_market: avgAi != null && avgM != null ? avgAi < avgM : null,
+      n: predCal.n,
+      mean_brier_ai: predCal.brier_ai,
+      mean_brier_market: predCal.brier_market,
+      ai_beats_market:
+        predCal.brier_ai != null && predCal.brier_market != null
+          ? predCal.brier_ai < predCal.brier_market
+          : null,
     },
-    recent_orders: recentOrders ?? [],
+    portfolio: {
+      total: totalPortfolio,
+      strategies: strategyList,
+      equity_series: equitySeries,
+    },
+    ai_edge: {
+      pred: {
+        ...predCal,
+        top_positive: topPositivePred.slice(0, 5),
+      },
+      crypto: cryptoEvidence,
+      chain: chainEvidence,
+    },
+    alerts,
+    open_positions: openPositions,
+    promotion,
+    recent_orders: recentOrders,
   });
 });
 
@@ -440,69 +733,48 @@ app.get("/api/exec", async (c) => {
   const db = supabase(c.env);
   const todayStart = new Date();
   todayStart.setUTCHours(0, 0, 0, 0);
-  const [{ data: controls }, { data: positions }, { data: orders }, { data: fills }, { data: allFills }] =
+  const dayIso = todayStart.toISOString();
+  const [{ data: controls }, { data: positions }, { data: orders }, { data: snapshots }] =
     await Promise.all([
       db.from("exec_controls").select("*").order("strategy"),
       db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
       db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(50),
-      db
-        .from("exec_fills")
-        .select("id,order_id,price,qty,fee_usd,mode,created_at")
-        .gte("created_at", todayStart.toISOString())
-        .limit(200),
-      db
-        .from("exec_fills")
-        .select("id,order_id,price,qty,fee_usd,mode,created_at")
-        .order("created_at", { ascending: true })
-        .limit(500),
+      db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(1000),
     ]);
 
-  const orderById = new Map((orders ?? []).map((o) => [o.id, o]));
-  // For equity series we need sides from orders — fetch order map for allFills
-  const fillOrderIds = [...new Set((allFills ?? []).map((f) => f.order_id))];
-  let fillOrders: Array<Record<string, unknown>> = orders ?? [];
-  if (fillOrderIds.length) {
-    const { data: more } = await db.from("exec_orders").select("*").in("id", fillOrderIds);
-    if (more) {
-      fillOrders = more;
-      for (const o of more) orderById.set(o.id as number, o);
-    }
-  }
-
-  const pnlByStrategy: Record<string, number> = {};
-  for (const f of fills ?? []) {
-    const o = orderById.get(f.order_id);
-    if (!o) continue;
-    const signed = o.side === "sell" ? 1 : -1;
-    const pnl = signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
-    pnlByStrategy[String(o.strategy)] = (pnlByStrategy[String(o.strategy)] ?? 0) + pnl;
-  }
-
-  const equityByStrategy: Record<string, { t: string; equity: number }[]> = {};
-  const running: Record<string, number> = {};
-  for (const f of allFills ?? []) {
-    const o = orderById.get(f.order_id) || fillOrders.find((x) => x.id === f.order_id);
-    if (!o) continue;
-    const strat = String(o.strategy);
-    const signed = o.side === "sell" ? 1 : -1;
-    const pnl = signed * Number(f.price) * Number(f.qty) - Number(f.fee_usd ?? 0);
-    running[strat] = (running[strat] ?? 0) + pnl;
-    if (!equityByStrategy[strat]) equityByStrategy[strat] = [];
-    equityByStrategy[strat].push({ t: String(f.created_at), equity: running[strat] });
-  }
+  const { equityByStrategy, todayPnlByStrategy, summaryByStrategy } = summarizeStrategyEquity({
+    controls: controls ?? [],
+    snapshots: snapshots ?? [],
+    positions: positions ?? [],
+    dayIso,
+  });
 
   const byLane: Record<
     string,
-    { mode: string; halted: boolean; today_pnl: number; loss_limit: number; strategy: string }[]
+    {
+      mode: string;
+      halted: boolean;
+      today_pnl: number;
+      loss_limit: number;
+      strategy: string;
+      equity_usd: number;
+      realized_usd: number;
+      unrealized_usd: number;
+    }[]
   > = { PRED: [], CRYPTO: [], CHAIN: [] };
   for (const ctrl of controls ?? []) {
+    const strat = String(ctrl.strategy);
     const lane = String(ctrl.lane || "CRYPTO");
+    const summary = summaryByStrategy[strat];
     const entry = {
-      strategy: String(ctrl.strategy),
+      strategy: strat,
       mode: String(ctrl.mode),
       halted: Boolean(ctrl.halted),
-      today_pnl: pnlByStrategy[ctrl.strategy] ?? 0,
+      today_pnl: summary?.today_pnl_usd ?? 0,
       loss_limit: Number(ctrl.daily_loss_limit_usd),
+      equity_usd: summary?.equity_usd ?? Number(ctrl.bankroll_usd ?? 0),
+      realized_usd: summary?.realized_usd ?? 0,
+      unrealized_usd: summary?.unrealized_usd ?? 0,
     };
     if (lane in byLane) byLane[lane].push(entry);
     else byLane.CRYPTO.push(entry);
@@ -513,7 +785,8 @@ app.get("/api/exec", async (c) => {
     controls: controls ?? [],
     positions: positions ?? [],
     orders: orders ?? [],
-    today_pnl_by_strategy: pnlByStrategy,
+    today_pnl_by_strategy: todayPnlByStrategy,
+    strategy_summaries: summaryByStrategy,
     by_lane: byLane,
     equity_series: equityByStrategy,
   });
@@ -550,7 +823,7 @@ app.get("/api/strategies", async (c) => {
   const strategies = (controls ?? []).map((row) => {
     const name = String(row.strategy);
     const promo = PROMOTION[name] ?? { min_samples: 20, max_drawdown_pct: 25 };
-    const run = latest.get(name);
+    const run = latest.get(name) ?? (name === "cex_ma_paper" ? latest.get("cex_ma") : undefined);
     const report = (run?.report ?? null) as Record<string, unknown> | null;
     return {
       strategy: name,
@@ -562,6 +835,8 @@ app.get("/api/strategies", async (c) => {
       trades: report && report.trades != null ? Number(report.trades) : null,
       max_drawdown: report && report.max_drawdown != null ? Number(report.max_drawdown) : null,
       pnl: report && report.pnl != null ? Number(report.pnl) : null,
+      benchmark_pnl: report && report.benchmark_pnl != null ? Number(report.benchmark_pnl) : null,
+      excess_pnl: report && report.excess_pnl != null ? Number(report.excess_pnl) : null,
       min_samples: promo.min_samples,
       max_drawdown_pct: promo.max_drawdown_pct,
     };

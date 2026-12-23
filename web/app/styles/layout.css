@@ -22,13 +22,27 @@
   letter-spacing: 0.08em;
 }
 .brand span { color: var(--accent); }
-.live {
+.topbar-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.status-badge {
   font-family: var(--mono);
-  font-size: 0.75rem;
+  font-size: var(--text-label);
+  letter-spacing: 0.05em;
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 3px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel-2);
 }
+.status-badge.badge-ok { color: var(--fg); border-color: rgba(62, 207, 142, 0.45); }
+.status-badge.badge-warn { color: var(--warn); border-color: rgba(224, 177, 90, 0.55); background: rgba(224, 177, 90, 0.08); }
+.status-badge.badge-bad { color: var(--bad); border-color: rgba(239, 106, 76, 0.55); background: rgba(239, 106, 76, 0.08); }
+.status-badge.badge-muted { color: var(--muted); }
 .lanes { display: flex; gap: 0.2rem; }
 .lanes button {
   font-family: var(--mono);
@@ -57,6 +71,7 @@
   background: var(--inset);
 }
 @media (max-width: 1024px) {
+  .board { height: auto; min-height: 100vh; }
   .overview { grid-template-columns: 1fr; }
   .main { grid-template-columns: 1fr; }
 }

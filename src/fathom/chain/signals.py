@@ -107,3 +107,40 @@ def _i(v: Any) -> int | None:
         return int(v)
     except (TypeError, ValueError):
         return None
+
+
+def forward_return(entry_price: float | None, mark_price: float | None) -> float | None:
+    if entry_price is None or mark_price is None:
+        return None
+    if entry_price <= 0 or mark_price <= 0:
+        return None
+    return (float(mark_price) - float(entry_price)) / float(entry_price)
+
+
+def summarize_signal_returns(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Aggregate count, evaluated sample counts, win rates, and mean returns per signal kind."""
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        kind = str(row.get("kind") or "")
+        if kind:
+            buckets.setdefault(kind, []).append(row)
+
+    out: dict[str, dict[str, Any]] = {}
+    for kind, items in buckets.items():
+        r1 = [float(x["ret_1h"]) for x in items if x.get("ret_1h") is not None]
+        r4 = [float(x["ret_4h"]) for x in items if x.get("ret_4h") is not None]
+        r24 = [float(x["ret_24h"]) for x in items if x.get("ret_24h") is not None]
+        out[kind] = {
+            "total": len(items),
+            "n_1h": len(r1),
+            "mean_ret_1h": (sum(r1) / len(r1)) if r1 else None,
+            "win_rate_1h": (sum(1 for v in r1 if v > 0) / len(r1)) if r1 else None,
+            "n_4h": len(r4),
+            "mean_ret_4h": (sum(r4) / len(r4)) if r4 else None,
+            "win_rate_4h": (sum(1 for v in r4 if v > 0) / len(r4)) if r4 else None,
+            "n_24h": len(r24),
+            "mean_ret_24h": (sum(r24) / len(r24)) if r24 else None,
+            "win_rate_24h": (sum(1 for v in r24 if v > 0) / len(r24)) if r24 else None,
+        }
+    return out
+

@@ -68,6 +68,7 @@ export function StrategiesView() {
                 <th>mode</th>
                 <th>version</th>
                 <th>pnl</th>
+                <th>excess vs B&amp;H</th>
                 <th>samples</th>
                 <th>drawdown</th>
               </tr>
@@ -91,6 +92,19 @@ export function StrategiesView() {
                     <td class="muted">{row.version || "—"}</td>
                     <td class={row.pnl != null && row.pnl < 0 ? "bad" : "ok"}>
                       {row.pnl == null ? "—" : row.pnl.toFixed(2)}
+                    </td>
+                    <td
+                      class={
+                        row.excess_pnl == null
+                          ? "muted"
+                          : row.excess_pnl >= 0
+                            ? "ok"
+                            : "bad"
+                      }
+                    >
+                      {row.excess_pnl == null
+                        ? "—"
+                        : `${row.excess_pnl >= 0 ? "+" : ""}${row.excess_pnl.toFixed(2)}`}
                     </td>
                     <td>{samplesLeft === 0 ? "ready" : `${samplesLeft} short`}</td>
                     <td>

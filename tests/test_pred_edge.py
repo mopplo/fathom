@@ -79,3 +79,49 @@ def test_pred_edge_skips_open_and_low_edge():
         settings=settings, conn=_FakeConn(rows), open_markets={"open1"}
     )
     assert signals == []
+
+
+def test_pred_edge_blocks_signals_when_ai_brier_worse_than_market():
+    settings = Settings.model_validate(
+        {
+            "PRED_EDGE_MIN": 0.08,
+            "PRED_EDGE_MIN_HOURS": 24,
+            "PRED_EDGE_MAX_NOTIONAL_USD": 25,
+            "BANKROLL_USD": 500,
+            "MAX_SPREAD": 0.08,
+            "MIN_LIQUIDITY": 2000,
+        }
+    )
+    forecast_rows = [
+        {
+            "forecast_id": 131,
+            "venue": "polymarket",
+            "market_id": "m-paul",
+            "p": 0.83,
+            "m": 0.705,
+            "liquidity": 5000,
+            "spread": 0.01,
+            "hours_to_end": 48,
+            "question": "Boxing: Jake Paul vs. Cedric Doumbe",
+            "category": "sports",
+        }
+    ]
+    bad_outcomes = [
+        {"brier_ai": 0.226, "brier_market": 0.193, "category": "sports"} for _ in range(66)
+    ]
+
+    class _ConnWithOutcomes:
+        def execute(self, sql: str, *_a, **_k):
+            data = bad_outcomes if "FROM outcomes" in sql else forecast_rows
+
+            class R:
+                def fetchall(self_inner):
+                    return data
+
+            return R()
+
+    signals = collect_pred_edge_signals(
+        settings=settings, conn=_ConnWithOutcomes(), open_markets=set()  # type: ignore[arg-type]
+    )
+    assert signals == []
+

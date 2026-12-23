@@ -1,24 +1,33 @@
 import { lane, query, type Lane } from "../store";
 
-function connClass(s: string) {
-  if (s === "LIVE") return "ok";
-  if (s === "STALE" || s === "RECONNECTING") return "warn";
-  return "bad";
-}
-
 const LANES: Lane[] = ["OVERVIEW", "PRED", "CRYPTO", "CHAIN", "STRATEGIES"];
 
-export function TopBar({ overall }: { overall: string }) {
+export function TopBar({
+  execMode,
+  feedHealth,
+}: {
+  execMode: "PAPER" | "LIVE" | "HALTED";
+  feedHealth: "OK" | "DEGRADED" | "OFF";
+}) {
+  const execCls = execMode === "LIVE" ? "warn" : execMode === "HALTED" ? "bad" : "muted";
+  const feedCls = feedHealth === "OK" ? "ok" : feedHealth === "DEGRADED" ? "warn" : "bad";
+
   return (
     <header class="topbar">
       <div class="brand">
         FATHOM<span>.</span>
       </div>
-      <div class="live">
-        <span class={`dot ${connClass(overall)}`} />
-        {overall}
+      <div class="topbar-badges" aria-label="execution and feed status">
+        <span class={`status-badge badge-${execCls}`}>
+          <span class={`dot ${execMode === "LIVE" ? "warn" : execMode === "HALTED" ? "bad" : ""}`} />
+          EXEC: {execMode}
+        </span>
+        <span class={`status-badge badge-${feedCls}`}>
+          <span class={`dot ${feedCls}`} />
+          FEED: {feedHealth}
+        </span>
       </div>
-      <div class="lanes">
+      <nav class="lanes" aria-label="market lanes">
         {LANES.map((l, idx) => (
           <button
             type="button"
@@ -31,10 +40,11 @@ export function TopBar({ overall }: { overall: string }) {
             {idx} {l}
           </button>
         ))}
-      </div>
+      </nav>
       <input
         id="board-search"
         class="search"
+        aria-label="Search markets and symbols"
         placeholder="/ search"
         value={query.value}
         onInput={(e) => {

@@ -7,6 +7,11 @@ import psycopg
 from fathom.core.config import Settings
 from fathom.exec.types import Signal
 from fathom.portfolio.sizer import SizerConfig, size_probability
+from fathom.research.calibration import (
+    CalibrationProfile,
+    build_calibration_profile,
+    shrink_probability,
+)
 from fathom.strategy.context import DictFeatures, StrategyContext
 from fathom.strategy.marketdata import MemoryMarketData
 from fathom.strategy.registry import version_for
@@ -14,7 +19,7 @@ from fathom.strategy.view import View
 
 
 class PredEdgeStrategy:
-    """Emit a probability view per forecast. No SQL and no position sizing."""
+    """Emit a calibrated probability view per forecast. No SQL and no position sizing."""
 
     name = "pred_edge_paper"
     version = "v0.1.0"
@@ -23,25 +28,32 @@ class PredEdgeStrategy:
 
     def on_tick(self, ctx: StrategyContext) -> list[View]:
         rows = ctx.features.get("pred_forecasts") or []
+        profile: CalibrationProfile | None = ctx.features.get("pred_calibration")
         out: list[View] = []
         for row in rows:
             market_id = str(row["market_id"])
             venue = str(row["venue"])
-            p = float(row["p"])
+            p_raw = float(row["p"])
             m = float(row["m"])
+            category = str(row.get("category") or "")
+            w = profile.weight_for(category) if profile is not None else 1.0
+            p_cal = shrink_probability(p_raw, m, w)
             out.append(
                 View(
                     instrument=f"{venue}:{market_id}",
                     kind="probability",
-                    value=p,
+                    value=p_cal,
                     confidence=float(row.get("confidence") or 1.0),
                     event_key=str(row.get("event_key") or market_id),
                     meta={
                         "forecast_id": int(row["forecast_id"]),
                         "venue": venue,
                         "market_id": market_id,
-                        "p": p,
+                        "p": p_cal,
+                        "p_raw": p_raw,
+                        "shrinkage_w": w,
                         "m": m,
+                        "category": category,
                         "liquidity": row.get("liquidity"),
                         "spread": row.get("spread"),
                         "hours_to_end": row.get("hours_to_end"),
@@ -64,7 +76,8 @@ def _load_forecast_rows(conn: psycopg.Connection) -> list[dict]:
           c.liquidity,
           c.spread,
           c.hours_to_end,
-          c.question
+          c.question,
+          m.category
         FROM forecasts f
         LEFT JOIN LATERAL (
           SELECT liquidity, spread, hours_to_end, question
@@ -73,9 +86,30 @@ def _load_forecast_rows(conn: psycopg.Connection) -> list[dict]:
           ORDER BY c.created_at DESC
           LIMIT 1
         ) c ON TRUE
+        LEFT JOIN markets m ON m.venue = f.venue AND m.market_id = f.market_id
         ORDER BY f.venue, f.market_id, f.created_at DESC
         """
     ).fetchall()
+
+
+def _load_calibration_rows(conn: psycopg.Connection) -> list[dict]:
+    try:
+        rows = conn.execute(
+            """
+            SELECT o.brier_ai, o.brier_market, m.category
+            FROM outcomes o
+            LEFT JOIN markets m ON m.venue = o.venue AND m.market_id = o.market_id
+            """
+        ).fetchall()
+    except Exception:
+        return []
+    return [
+        dict(r)
+        for r in rows
+        if isinstance(r, dict)
+        and r.get("brier_ai") is not None
+        and r.get("brier_market") is not None
+    ]
 
 
 def collect_pred_edge_signals(
@@ -85,14 +119,15 @@ def collect_pred_edge_signals(
     open_markets: set[str] | None = None,
     open_exposure_usd: float = 0.0,
 ) -> list[Signal]:
-    """Compatibility shell: load forecasts, ask the strategy, size with the shared sizer."""
+    """Compatibility shell: load forecasts + calibration, shrink p toward m, then size."""
     open_markets = open_markets or set()
     rows = [dict(row) for row in _load_forecast_rows(conn)]
+    profile = build_calibration_profile(_load_calibration_rows(conn))
     ctx = StrategyContext(
         now=datetime.now(UTC),
         data=MemoryMarketData(),
         positions={},
-        features=DictFeatures({"pred_forecasts": rows}),
+        features=DictFeatures({"pred_forecasts": rows, "pred_calibration": profile}),
     )
     config = SizerConfig.from_settings(settings)
     event_used: dict[str, float] = {}
@@ -128,6 +163,8 @@ def collect_pred_edge_signals(
                 meta={
                     "forecast_id": int(view.meta["forecast_id"]),
                     "p": float(view.meta["p"]),
+                    "p_raw": float(view.meta["p_raw"]),
+                    "shrinkage_w": float(view.meta["shrinkage_w"]),
                     "m": m,
                     "edge": float(view.meta["p"]) - m,
                     "question": view.meta["question"],

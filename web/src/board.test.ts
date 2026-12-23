@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { laneForVenue, liveEdge, parseClobTokenIds } from "./board.ts";
+import {
+  buildDeskAlerts,
+  collapseRecentOrders,
+  computePredCalibration,
+  enrichOpenPositions,
+  laneForVenue,
+  liveEdge,
+  parseClobTokenIds,
+  summarizeChainSignals,
+  summarizeStrategyEquity,
+} from "./board.ts";
 
 describe("board helpers", () => {
   it("parses clobTokenIds from raw market json", () => {
@@ -18,5 +28,217 @@ describe("board helpers", () => {
   it("computes live edge", () => {
     assert.ok(Math.abs((liveEdge(0.6, 0.4) ?? 0) - 0.2) < 1e-9);
     assert.equal(liveEdge(null, 0.4), null);
+  });
+
+  it("summarizes true equity from snapshots and falls back to bankroll + realized", () => {
+    const out = summarizeStrategyEquity({
+      dayIso: "2026-12-23T00:00:00.000Z",
+      controls: [
+        {
+          strategy: "cex_ma_paper",
+          lane: "CRYPTO",
+          mode: "paper",
+          halted: false,
+          halt_reason: "",
+          bankroll_usd: 100,
+          daily_loss_limit_usd: 5,
+        },
+        {
+          strategy: "pred_edge_paper",
+          lane: "PRED",
+          mode: "paper",
+          halted: false,
+          halt_reason: "",
+          bankroll_usd: 500,
+          daily_loss_limit_usd: 25,
+        },
+      ],
+      snapshots: [
+        {
+          strategy: "cex_ma_paper",
+          mode: "paper",
+          ts: "2026-12-23T01:00:00.000Z",
+          cash: 50,
+          mtm_value: 50,
+          realized: 0,
+          unrealized: 0,
+        },
+        {
+          strategy: "cex_ma_paper",
+          mode: "paper",
+          ts: "2026-12-23T02:00:00.000Z",
+          cash: 50,
+          mtm_value: 52.5,
+          realized: 0,
+          unrealized: 2.5,
+        },
+      ],
+      positions: [
+        {
+          strategy: "pred_edge_paper",
+          mode: "paper",
+          qty: 0,
+          avg_price: 0.34,
+          realized_pnl_usd: 22.8,
+        },
+      ],
+    });
+
+    assert.equal(out.summaryByStrategy.cex_ma_paper.equity_usd, 102.5);
+    assert.equal(out.summaryByStrategy.cex_ma_paper.today_pnl_usd, 2.5);
+    assert.equal(out.equityByStrategy.cex_ma_paper.length, 2);
+    assert.equal(out.equityByStrategy.cex_ma_paper[1].equity, 102.5);
+
+    // Fallback when no snapshots exist yet: bankroll + realized, NOT negative cashflow
+    assert.equal(out.summaryByStrategy.pred_edge_paper.equity_usd, 522.8);
+    assert.equal(out.summaryByStrategy.pred_edge_paper.realized_usd, 22.8);
+    assert.equal(out.todayPnlByStrategy.pred_edge_paper, 0);
+  });
+
+  it("computes PRED calibration skill and gates negative skill to weight 0", () => {
+    const rows = Array.from({ length: 66 }, (_, i) => ({
+      brier_ai: 0.226,
+      brier_market: 0.193,
+      category: i < 20 ? "crypto" : "politics",
+    }));
+    const cal = computePredCalibration(rows);
+    assert.equal(cal.n, 66);
+    assert.equal(cal.status, "blocked_negative_skill");
+    assert.equal(cal.shrinkage_w, 0);
+    assert.ok((cal.skill ?? 0) < 0);
+    assert.equal(cal.by_category.crypto.shrinkage_w, 0);
+
+    const good = computePredCalibration(
+      Array.from({ length: 30 }, () => ({ brier_ai: 0.16, brier_market: 0.2, category: "macro" })),
+    );
+    assert.equal(good.status, "calibrated");
+    assert.ok(Math.abs(good.shrinkage_w - 0.5) < 1e-6);
+  });
+
+  it("collapses consecutive duplicate rejected orders and resolves market question", () => {
+    const marketQuestions = new Map([["0xabc123456789", "Will BTC hit $150k in 2026?"]]);
+    const raw = [
+      ...Array.from({ length: 8 }, (_, idx) => ({
+        id: 100 - idx,
+        strategy: "cex_ma_paper",
+        lane: "CRYPTO",
+        symbol_or_market: "BTCUSDT",
+        side: "buy",
+        status: "rejected",
+        reject_reason: "halted:daily_loss_limit",
+        requested_size_usd: 15,
+        created_at: `2026-12-22T10:0${idx}:00Z`,
+      })),
+      {
+        id: 50,
+        strategy: "pred_edge_paper",
+        lane: "PRED",
+        symbol_or_market: "0xabc123456789",
+        side: "yes",
+        status: "filled",
+        reject_reason: "",
+        requested_size_usd: 12,
+        created_at: "2026-12-22T09:00:00Z",
+      },
+    ];
+    const collapsed = collapseRecentOrders(raw, marketQuestions);
+    assert.equal(collapsed.length, 2);
+    assert.equal(collapsed[0].repeat_count, 8);
+    assert.equal(collapsed[0].title, "BTCUSDT");
+    assert.equal(collapsed[1].repeat_count, 1);
+    assert.equal(collapsed[1].title, "Will BTC hit $150k in 2026?");
+  });
+
+  it("enriches open positions with question, NO-side mark price, and unrealized PnL", () => {
+    const questions = new Map([["0xdef999", "Will Fed cut rates in Jan?"]]);
+    const predYesPrices = new Map([["0xdef999", 0.3]]);
+    const cryptoMarks = new Map([["ETHUSDT", 3500]]);
+    const out = enrichOpenPositions({
+      positions: [
+        {
+          strategy: "pred_edge_paper",
+          lane: "PRED",
+          mode: "paper",
+          symbol_or_market: "0xdef999",
+          side: "no",
+          qty: 20,
+          avg_price: 0.6,
+          opened_at: "2026-12-23T00:00:00Z",
+        },
+        {
+          strategy: "cex_ma_paper",
+          lane: "CRYPTO",
+          mode: "paper",
+          symbol_or_market: "ETHUSDT",
+          side: "long",
+          qty: 0.02,
+          avg_price: 3400,
+          opened_at: "2026-12-22T00:00:00Z",
+        },
+      ],
+      marketQuestions: questions,
+      predYesPrices,
+      cryptoMarks,
+      nowMs: Date.parse("2026-12-23T12:00:00Z"),
+    });
+    assert.equal(out.length, 2);
+    // NO side mark = 1 - 0.30 = 0.70; unrealized = (0.70 - 0.60) * 20 = +2.0
+    assert.equal(out[0].title, "Will Fed cut rates in Jan?");
+    assert.ok(Math.abs(out[0].mark_price - 0.7) < 1e-9);
+    assert.ok(Math.abs(out[0].unrealized_usd - 2.0) < 1e-9);
+    assert.equal(out[0].age_hours, 12);
+    assert.ok(Math.abs(out[1].unrealized_usd - 2.0) < 1e-9);
+  });
+
+  it("summarizes chain signal forward returns and builds actionable alerts", () => {
+    const chain = summarizeChainSignals([
+      { kind: "buy_pressure", ret_1h: 0.05, ret_4h: 0.12, ret_24h: null },
+      { kind: "buy_pressure", ret_1h: -0.02, ret_4h: -0.04, ret_24h: -0.1 },
+    ]);
+    assert.equal(chain[0].kind, "buy_pressure");
+    assert.equal(chain[0].total, 2);
+    assert.equal(chain[0].n_4h, 2);
+    assert.ok(Math.abs((chain[0].mean_ret_4h ?? 0) - 0.04) < 1e-9);
+    assert.equal(chain[0].win_rate_4h, 0.5);
+
+    const alerts = buildDeskAlerts({
+      controls: [
+        {
+          strategy: "cex_ma_paper",
+          lane: "CRYPTO",
+          halted: true,
+          halt_reason: "daily_loss_limit",
+          max_open_positions: 5,
+        },
+        {
+          strategy: "pred_edge_paper",
+          lane: "PRED",
+          halted: false,
+          halt_reason: "",
+          max_open_positions: 2,
+        },
+      ],
+      openPositions: [
+        { strategy: "pred_edge_paper" },
+        { strategy: "pred_edge_paper" },
+      ],
+      predCalibration: {
+        n: 66,
+        brier_ai: 0.226,
+        brier_market: 0.193,
+        skill: -0.171,
+        shrinkage_w: 0,
+        status: "blocked_negative_skill",
+        by_category: {},
+      },
+      heartbeats: {
+        scan: { health: "warn", age_min: 240, error: null },
+        exec: { health: "ok", age_min: 1, error: null },
+      },
+    });
+    assert.ok(alerts.some((a) => a.id.includes("halt:cex_ma_paper")));
+    assert.ok(alerts.some((a) => a.id === "pred:calibration_gate"));
+    assert.ok(alerts.some((a) => a.id === "cap:pred_edge_paper"));
+    assert.ok(alerts.some((a) => a.id === "job:scan"));
   });
 });

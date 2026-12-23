@@ -12,6 +12,8 @@ from fathom.db.connection import connection
 
 logger = logging.getLogger("fathom.chain_scan")
 
+SIGNAL_COOLDOWN_MINUTES = 60
+
 
 def collect_token_addresses(adapter: DexScreenerAdapter) -> list[str]:
     seen: set[str] = set()
@@ -38,7 +40,13 @@ def run_chain_scan(
 ) -> dict:
     owns = adapter is None
     ad = adapter or DexScreenerAdapter(settings)
-    detail: dict = {"pairs": 0, "signals": 0, "tokens": 0}
+    detail: dict = {
+        "pairs": 0,
+        "signals": 0,
+        "dedup_skipped": 0,
+        "tokens": 0,
+        "backfilled": {"ret_1h": 0, "ret_4h": 0, "ret_24h": 0},
+    }
     try:
         tokens = collect_token_addresses(ad)
         detail["tokens"] = len(tokens)
@@ -47,7 +55,6 @@ def run_chain_scan(
             batch = tokens[i : i + 30]
             pairs_raw.extend(ad.pairs_for_tokens(batch))
 
-        # Prefer higher liquidity / volume; cap
         normalized: list[dict] = []
         seen_pairs: set[tuple[str, str]] = set()
         for raw in pairs_raw:
@@ -75,9 +82,19 @@ def run_chain_scan(
                 volume_spike_ratio=settings.chain_volume_spike_ratio,
                 price_move_m5_pct=settings.chain_price_move_m5_pct,
             ):
+                if repos.has_recent_chain_signal(
+                    conn,
+                    chain_id=pair["chain_id"],
+                    pair_address=pair["pair_address"],
+                    kind=sig.kind,
+                    cooldown_minutes=SIGNAL_COOLDOWN_MINUTES,
+                ):
+                    detail["dedup_skipped"] += 1
+                    continue
                 snap = {k: v for k, v in pair.items() if k != "raw"}
                 if snap.get("pair_created_at") is not None:
                     snap["pair_created_at"] = snap["pair_created_at"].isoformat()
+                entry_px = pair.get("price_usd")
                 repos.insert_chain_signal(
                     conn,
                     chain_id=pair["chain_id"],
@@ -86,8 +103,26 @@ def run_chain_scan(
                     score=sig.score,
                     reason=sig.reason,
                     snapshot=snap,
+                    entry_price_usd=float(entry_px) if entry_px is not None else None,
                 )
                 detail["signals"] += 1
+
+        # Refresh prices of older signaled pairs that dropped off boosts before backfilling returns
+        pending = repos.list_chain_pairs_needing_eval(conn, limit=20)
+        by_chain: dict[str, list[str]] = {}
+        for cid, paddr in pending:
+            if (cid, paddr) not in seen_pairs:
+                by_chain.setdefault(cid, []).append(paddr)
+        for cid, addrs in by_chain.items():
+            try:
+                for raw in ad.pairs_by_addresses(cid, addrs):
+                    n = DexScreenerAdapter.normalize_pair(raw)
+                    if n:
+                        repos.upsert_chain_pair(conn, n)
+            except Exception:
+                logger.warning("eval pair refresh failed on %s", cid, exc_info=True)
+
+        detail["backfilled"] = repos.backfill_chain_signal_returns(conn)
         return detail
     finally:
         if owns:

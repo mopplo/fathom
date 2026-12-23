@@ -20,10 +20,11 @@ from fathom.strategy.replay import ReplayMarketData
 class BacktestResult:
     fills: list[FillLot] = field(default_factory=list)
     equity: list[float] = field(default_factory=list)
+    benchmark_equity: list[float] = field(default_factory=list)
     report: BacktestReport | None = None
 
 
-def _controls(symbol: str, bankroll: float) -> ExecControls:
+def _controls(symbols: list[str], bankroll: float) -> ExecControls:
     return ExecControls(
         strategy="backtest",
         lane="CRYPTO",
@@ -34,7 +35,7 @@ def _controls(symbol: str, bankroll: float) -> ExecControls:
         max_order_usd=bankroll,
         max_open_positions=20,
         bankroll_usd=bankroll,
-        symbol_whitelist=(symbol,),
+        symbol_whitelist=tuple(symbols),
         cooldown_seconds=0,
     )
 
@@ -54,10 +55,13 @@ def run_backtest(
     sizer: SizerConfig | None = None,
     outcomes: list[tuple[float, int]] | None = None,
 ) -> BacktestResult:
-    """Replay one strategy. Sizing, risk, fills, and positions are the live implementations."""
+    """Replay one strategy alongside an equal-weight buy-and-hold benchmark."""
     config = sizer or SizerConfig(sleeve_usd=bankroll_usd, bankroll_usd=bankroll_usd)
     fills: list[FillLot] = []
     equity: list[float] = []
+    benchmark_equity: list[float] = []
+    bench_units: dict[str, float] = {}
+    alloc_per_sym = (bankroll_usd / len(symbols)) if symbols else 0.0
     notionals: list[float] = []
     round_trips: list[float] = []
     now = start
@@ -87,7 +91,7 @@ def run_backtest(
                     price=price,
                     volatility=view.meta.get("volatility"),
                     sleeve_usd=config.sleeve_usd,
-                    vol_target=config.vol_target,
+                    vol_target=config.vol_target or float(view.meta.get("vol_target") or 0.0),
                 )
             elif view.kind == "probability":
                 decision = size_probability(
@@ -126,7 +130,7 @@ def run_backtest(
                 )
             decision = risk_check(
                 intent,
-                controls=_controls(symbol, bankroll_usd),
+                controls=_controls(symbols or [symbol], bankroll_usd),
                 positions=positions,
                 today_pnl=0.0,
             )
@@ -160,6 +164,7 @@ def run_backtest(
                 round_trips.append(after - before)
             realized_so_far = after
             notionals.append(sim.price * sim.qty)
+
         mtm = 0.0
         for (strat, symbol, _mode), pos in derive_positions(fills).items():
             if strat != strategy.name or pos.qty <= 0:
@@ -169,17 +174,34 @@ def run_backtest(
                 mtm += pos.qty * closes[-1]
         cost = _open_cost(derive_positions(fills), strategy.name)
         equity.append(bankroll_usd + realized_so_far + mtm - cost)
+
+        if symbols:
+            bench_val = 0.0
+            for sym in symbols:
+                closes = data.closes(sym, interval, 1, now)
+                if not closes or closes[-1] <= 0:
+                    bench_val += alloc_per_sym
+                    continue
+                px = closes[-1]
+                if sym not in bench_units:
+                    bench_units[sym] = (alloc_per_sym * (1.0 - fee_rate)) / px
+                bench_val += bench_units[sym] * px
+            benchmark_equity.append(bench_val)
+
         now += step
 
     seconds = step.total_seconds()
     periods = (365 * 24 * 3600 / seconds) if seconds else 0.0
-    result = BacktestResult(fills=fills, equity=equity)
+    total_pnl = (equity[-1] - bankroll_usd) if equity else realized_so_far
+    result = BacktestResult(fills=fills, equity=equity, benchmark_equity=benchmark_equity)
     result.report = build_report(
         equity=equity,
-        pnl=realized_so_far,
+        pnl=total_pnl,
         notionals=notionals,
         round_trip_pnls=round_trips,
         periods_per_year=periods,
+        benchmark_equity=benchmark_equity,
+        bankroll_usd=bankroll_usd,
         outcomes=outcomes,
     )
     return result
