@@ -4,7 +4,6 @@ from typing import Any
 
 from fathom.exec.idempotency import client_order_id
 from fathom.exec.types import Mode, OrderIntent, PositionView
-from fathom.ledger.positions import unrealized_pnl
 from fathom.portfolio.sizer import TargetPosition
 
 
@@ -69,12 +68,11 @@ def submit_intent(
         }
 
     positions = engine._positions(signal.strategy, mode)
-    today_pnl = repos.today_exec_pnl(engine.conn, signal.strategy, mode)
-    marks = {intent.symbol_or_market: intent.limit_price}
-    extra_marks = intent.meta.get("marks") if isinstance(intent.meta.get("marks"), dict) else {}
-    for key, value in extra_marks.items():
-        marks[str(key)] = float(value)
-    today_pnl += unrealized_pnl(positions, marks)
+    today_pnl: float | None = None
+    if hasattr(repos, "today_equity_change"):
+        today_pnl = repos.today_equity_change(engine.conn, signal.strategy, mode)
+    if today_pnl is None:
+        today_pnl = repos.today_exec_pnl(engine.conn, signal.strategy, mode)
     last_age = repos.last_order_age_seconds(
         engine.conn, signal.strategy, signal.symbol_or_market, mode
     )

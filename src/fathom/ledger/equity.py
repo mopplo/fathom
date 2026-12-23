@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from fathom.ledger.positions import unrealized_pnl
 
@@ -77,4 +78,40 @@ def maybe_halt_on_drawdown(
     if today_realized + unrealized <= -abs(limit_usd):
         repos.halt_exec_strategy(conn, strategy, reason="drawdown")
         return True
+    return False
+
+
+def maybe_auto_resume_daily_halt(
+    conn,
+    repos,
+    ctrl: dict,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """Clear daily_loss_limit / drawdown halts on a new UTC day (or immediately in paper)."""
+    if not ctrl.get("halted"):
+        return False
+    reason = str(ctrl.get("halt_reason") or "")
+    if reason not in {"daily_loss_limit", "drawdown"}:
+        return False
+    strategy = str(ctrl.get("strategy") or "")
+    if not strategy:
+        return False
+    if str(ctrl.get("mode") or "") == "paper":
+        repos.resume_exec_strategy(conn, strategy)
+        return True
+    ref = (now or datetime.now(UTC)).astimezone(UTC)
+    day_start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+    updated = ctrl.get("updated_at")
+    if isinstance(updated, str):
+        try:
+            updated = datetime.fromisoformat(updated.replace("Z", "+00:00"))
+        except ValueError:
+            updated = None
+    if isinstance(updated, datetime):
+        if updated.tzinfo is None:
+            updated = updated.replace(tzinfo=UTC)
+        if updated < day_start:
+            repos.resume_exec_strategy(conn, strategy)
+            return True
     return False

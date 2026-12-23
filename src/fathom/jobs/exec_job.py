@@ -15,6 +15,7 @@ from fathom.exec.live_gate import check_live_gate
 from fathom.exec.reconcile import reconcile_live_crypto
 from fathom.exec.strategies import strategy_control_name
 from fathom.jobs.chain_scan import run_chain_scan
+from fathom.ledger.equity import maybe_auto_resume_daily_halt
 from fathom.ledger.mark import mark_open_positions
 from fathom.runner.locks import try_strategy_lock, unlock_strategy
 from fathom.runner.scheduler import due_strategies
@@ -60,6 +61,9 @@ def run_once(
                             repos.upsert_exec_controls(conn, strategy=control, lane=lane)
                             ctrl = repos.get_exec_controls(conn, control)
                         assert ctrl is not None
+                        if maybe_auto_resume_daily_halt(conn, repos, ctrl, now=datetime.now(UTC)):
+                            conn.commit()
+                            ctrl = repos.get_exec_controls(conn, control) or ctrl
 
                         if live:
                             gate = check_live_gate(

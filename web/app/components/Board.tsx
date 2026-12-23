@@ -33,12 +33,6 @@ import { CryptoView } from "./views/CryptoView";
 import { PredView } from "./views/PredView";
 import { StrategiesView } from "./views/StrategiesView";
 
-function connClass(s: string) {
-  if (s === "LIVE") return "ok";
-  if (s === "STALE" || s === "RECONNECTING") return "warn";
-  return "bad";
-}
-
 export function Board() {
   const [, setTick] = useState(0);
   const refreshedAt = useRef<number | null>(null);
@@ -196,18 +190,11 @@ export function Board() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const overall =
-    lane.value === "CRYPTO"
-      ? binanceConn.value
-      : lane.value === "PRED"
-        ? polyConn.value
-        : lane.value === "OVERVIEW"
-          ? overview.value?.heartbeats.exec.health === "ok"
-            ? "LIVE"
-            : "OFF"
-          : "OFF";
-
-  const laneExec = execState.value?.by_lane?.[lane.value === "OVERVIEW" ? "CRYPTO" : lane.value] ?? [];
+  const byLaneMap = execState.value?.by_lane ?? {};
+  const laneExec =
+    lane.value === "OVERVIEW" || lane.value === "STRATEGIES"
+      ? Object.values(byLaneMap).flat()
+      : byLaneMap[lane.value] ?? [];
   const execOrders = (execState.value?.orders ?? []).filter((o) => {
     if (lane.value === "OVERVIEW") return true;
     const orderLane = String(o.lane || "");
@@ -217,7 +204,7 @@ export function Board() {
   const lagMs = refreshedAt.current == null ? null : Date.now() - refreshedAt.current;
 
   return (
-    <Shell overall={overall} lagMs={lagMs} onKeys={() => void openDrawer("keys")}>
+    <Shell lagMs={lagMs} onKeys={() => void openDrawer("keys")}>
       <div class="exec-strip">
         {laneExec.length === 0 ? (
           <span class="muted">EXEC · no controls for lane</span>
@@ -269,7 +256,7 @@ export function Board() {
         ) : null}
 
         {lane.value === "OVERVIEW" ? (
-          <div style={{ gridColumn: "1 / -1" }}>
+          <div style={{ gridColumn: "1 / -1", overflow: "auto", minHeight: 0 }}>
             <Overview
               overview={overview.value}
               boardItems={boardItems.value}

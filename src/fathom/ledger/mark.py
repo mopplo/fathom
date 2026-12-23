@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
+from typing import Any
 
 from fathom.adapters.cex_spot import CexSpotAdapter
-from fathom.ledger.equity import mark_equity, maybe_halt_on_drawdown, record_equity_snapshot
+from fathom.ledger.equity import mark_equity, record_equity_snapshot
 
 logger = logging.getLogger("fathom.ledger.mark")
 
@@ -18,8 +19,8 @@ def _view(row: dict) -> SimpleNamespace:
     )
 
 
-def mark_open_positions(conn, settings, repos) -> dict:
-    """Mark crypto positions and halt when realized-today plus floating pnl breaks the limit.
+def mark_open_positions(conn, settings, repos, *, cex_adapter: Any = None) -> dict:
+    """Mark CRYPTO and PRED positions (including closed realized PnL) into equity_snapshots.
 
     Price fetches and the equity table are both optional. A failure here must not fail exec.
     """
@@ -29,28 +30,53 @@ def mark_open_positions(conn, settings, repos) -> dict:
     except Exception:
         logger.exception("mark skipped: positions unreadable")
         return detail
-    open_rows = [p for p in positions if float(p["qty"]) > 0 and p.get("lane") == "CRYPTO"]
-    if not open_rows:
-        return detail
-    prices: dict[str, float] = {}
-    adapter = CexSpotAdapter(settings)
-    try:
-        for symbol in {p["symbol_or_market"] for p in open_rows}:
-            try:
-                snap = adapter.snapshot(symbol)
-            except Exception:
-                logger.warning("mark price failed for %s", symbol, exc_info=True)
-                continue
-            if snap.mid_price is not None:
-                prices[symbol] = float(snap.mid_price)
-    finally:
-        adapter.close()
-    if not prices:
+    if not positions:
         return detail
 
-    grouped: dict[tuple[str, str], list] = {}
-    for row in open_rows:
-        grouped.setdefault((row["strategy"], row["mode"]), []).append(row)
+    crypto_open = {
+        str(p["symbol_or_market"])
+        for p in positions
+        if float(p["qty"]) > 0 and p.get("lane") == "CRYPTO"
+    }
+    pred_open = {
+        str(p["symbol_or_market"])
+        for p in positions
+        if float(p["qty"]) > 0 and p.get("lane") == "PRED"
+    }
+
+    prices: dict[str, float] = {}
+    if crypto_open:
+        owns_cex = cex_adapter is None
+        adapter = cex_adapter or CexSpotAdapter(settings)
+        try:
+            for symbol in crypto_open:
+                try:
+                    snap = adapter.snapshot(symbol)
+                except Exception:
+                    logger.warning("mark price failed for %s", symbol, exc_info=True)
+                    continue
+                if snap.mid_price is not None:
+                    prices[symbol] = float(snap.mid_price)
+        finally:
+            if owns_cex:
+                adapter.close()
+
+    if pred_open and hasattr(repos, "latest_pred_prices"):
+        try:
+            prices.update(repos.latest_pred_prices(conn, pred_open))
+        except Exception:
+            logger.warning("pred mark prices failed", exc_info=True)
+
+    # Fallback to avg_price for any open position whose live quote failed so MTM never drops to 0.
+    for row in positions:
+        if float(row["qty"]) > 0:
+            sym = str(row["symbol_or_market"])
+            if sym not in prices:
+                prices[sym] = float(row["avg_price"])
+
+    grouped: dict[tuple[str, str], list[dict]] = {}
+    for row in positions:
+        grouped.setdefault((str(row["strategy"]), str(row["mode"])), []).append(row)
 
     for (strategy, mode), rows in grouped.items():
         views = [_view(row) for row in rows]
@@ -60,16 +86,19 @@ def mark_open_positions(conn, settings, repos) -> dict:
         point = mark_equity(views, prices, bankroll_usd=bankroll, realized=realized)
         if record_equity_snapshot(conn, repos, strategy=strategy, mode=mode, point=point):
             detail["snapshots"] += 1
-        today = float(repos.today_exec_pnl(conn, strategy, mode))
+
         limit = float(controls.get("daily_loss_limit_usd") or 0)
-        if mode != "paper" and maybe_halt_on_drawdown(
-            conn,
-            repos,
-            strategy=strategy,
-            today_realized=today,
-            unrealized=point.unrealized,
-            limit_usd=limit,
-        ):
-            detail["halted"].append(strategy)
-        detail["marked"] += len(rows)
+        if mode != "paper" and limit > 0:
+            today_change = None
+            if hasattr(repos, "today_equity_change"):
+                today_change = repos.today_equity_change(
+                    conn, strategy, mode, current_equity=point.equity
+                )
+            if today_change is None:
+                today_change = float(repos.today_exec_pnl(conn, strategy, mode))
+            if today_change <= -abs(limit):
+                repos.halt_exec_strategy(conn, strategy, reason="drawdown")
+                detail["halted"].append(strategy)
+
+        detail["marked"] += sum(1 for r in rows if float(r["qty"]) > 0)
     return detail

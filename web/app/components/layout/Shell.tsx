@@ -1,6 +1,6 @@
 import type { ComponentChildren } from "preact";
 import { fmtNum } from "../../lib/edge";
-import { binanceConn, loadError, overview, polyConn, status } from "../../store";
+import { binanceConn, execState, loadError, overview, polyConn, status } from "../../store";
 import { SystemPulse } from "../SystemPulse";
 import { TopBar } from "../TopBar";
 
@@ -11,19 +11,38 @@ function connClass(state: string) {
 }
 
 export function Shell({
-  overall,
   lagMs,
   onKeys,
   children,
 }: {
-  overall: string;
   lagMs: number | null;
   onKeys: () => void;
   children: ComponentChildren;
 }) {
+  const controls = execState.value?.controls ?? [];
+  const anyLive = controls.some((c) => String(c.mode) === "live" && !c.halted);
+  const allHalted = controls.length > 0 && controls.every((c) => Boolean(c.halted));
+  const execMode: "PAPER" | "LIVE" | "HALTED" = anyLive
+    ? "LIVE"
+    : allHalted
+      ? "HALTED"
+      : "PAPER";
+
+  const wsOk = binanceConn.value === "LIVE" || polyConn.value === "LIVE";
+  const wsConnecting =
+    binanceConn.value === "RECONNECTING" ||
+    polyConn.value === "RECONNECTING" ||
+    binanceConn.value === "STALE" ||
+    polyConn.value === "STALE";
+  const feedHealth: "OK" | "DEGRADED" | "OFF" = wsOk
+    ? "OK"
+    : wsConnecting || overview.value != null
+      ? "DEGRADED"
+      : "OFF";
+
   return (
     <div class="board board-v4">
-      <TopBar overall={overall} />
+      <TopBar execMode={execMode} feedHealth={feedHealth} />
       <SystemPulse overview={overview.value} />
       {children}
       <footer class="status">

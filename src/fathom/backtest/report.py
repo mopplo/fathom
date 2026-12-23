@@ -12,6 +12,9 @@ class BacktestReport:
     win_rate: float
     turnover: float
     trades: int
+    benchmark_pnl: float = 0.0
+    excess_pnl: float = 0.0
+    benchmark_max_drawdown: float = 0.0
     brier: float | None = None
     log_loss: float | None = None
 
@@ -23,6 +26,9 @@ class BacktestReport:
             "win_rate": self.win_rate,
             "turnover": self.turnover,
             "trades": self.trades,
+            "benchmark_pnl": self.benchmark_pnl,
+            "excess_pnl": self.excess_pnl,
+            "benchmark_max_drawdown": self.benchmark_max_drawdown,
             "brier": self.brier,
             "log_loss": self.log_loss,
         }
@@ -75,6 +81,8 @@ def build_report(
     notionals: list[float],
     round_trip_pnls: list[float],
     periods_per_year: float,
+    benchmark_equity: list[float] | None = None,
+    bankroll_usd: float = 0.0,
     outcomes: list[tuple[float, int]] | None = None,
 ) -> BacktestReport:
     wins = [p for p in round_trip_pnls if p > 0]
@@ -82,6 +90,9 @@ def build_report(
     avg_equity = (sum(equity) / len(equity)) if equity else 0.0
     turnover = (sum(notionals) / avg_equity) if avg_equity else 0.0
     brier, log_loss = probability_scores(outcomes or [])
+    bench_eq = benchmark_equity or []
+    bench_pnl = (bench_eq[-1] - bankroll_usd) if bench_eq else 0.0
+    bench_dd = max_drawdown(bench_eq) if bench_eq else 0.0
     return BacktestReport(
         pnl=pnl,
         sharpe=sharpe_ratio(equity, periods_per_year=periods_per_year),
@@ -89,6 +100,9 @@ def build_report(
         win_rate=win_rate,
         turnover=turnover,
         trades=len(notionals),
+        benchmark_pnl=bench_pnl,
+        excess_pnl=pnl - bench_pnl,
+        benchmark_max_drawdown=bench_dd,
         brier=brier,
         log_loss=log_loss,
     )

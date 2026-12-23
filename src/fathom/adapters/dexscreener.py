@@ -55,6 +55,17 @@ class DexScreenerAdapter:
         pairs = data.get("pairs") if isinstance(data, dict) else None
         return pairs if isinstance(pairs, list) else []
 
+    def pairs_by_addresses(self, chain_id: str, pair_addresses: list[str]) -> list[dict[str, Any]]:
+        """Fetch specific pairs on a chain for forward-return marking (up to 30)."""
+        if not chain_id or not pair_addresses:
+            return []
+        addrs = ",".join(pair_addresses[:30])
+        resp = self._http().get(f"{self.base}/latest/dex/pairs/{chain_id}/{addrs}")
+        resp.raise_for_status()
+        data = resp.json()
+        pairs = data.get("pairs") if isinstance(data, dict) else None
+        return pairs if isinstance(pairs, list) else []
+
     def search(self, query: str) -> list[dict[str, Any]]:
         resp = self._http().get(f"{self.base}/latest/dex/search", params={"q": query})
         resp.raise_for_status()

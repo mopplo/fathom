@@ -1,8 +1,7 @@
+# Legacy CEX paper workflow disabled on schedule; Fly runs `cex_ma` via fathom-exec.
 name: cex_paper
 
 on:
-  schedule:
-    - cron: "12 * * * *"
   workflow_dispatch:
 
 jobs:

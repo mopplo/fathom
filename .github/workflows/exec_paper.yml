@@ -1,8 +1,8 @@
+# Fly.io runs the always-on paper/live loop (`fathom-exec --loop`).
+# Scheduled GHA runs are disabled to prevent duplicate/split-version runners.
 name: exec_paper
 
 on:
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 jobs:

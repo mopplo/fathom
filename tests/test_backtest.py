@@ -71,3 +71,88 @@ def test_probability_scores():
     brier, log_loss = probability_scores([(0.8, 1), (0.2, 0)])
     assert brier is not None and brier < 0.1
     assert log_loss is not None and log_loss > 0
+
+
+def test_backtest_reports_buy_and_hold_benchmark_and_excess_pnl():
+    import pytest
+
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    # First bar close is 10, peaks at 20, ends at 5 -> buy & hold loses -50% (-$50 on $100)
+    closes = [10, 10, 10, 10, 10, 20, 20, 20, 5]
+    data = ReplayMarketData(bars={("BTCUSDT", "1d"): _daily(closes, start)})
+    strategy = CexMaStrategy(["BTCUSDT"], fast=2, slow=5, interval="1d")
+    result = run_backtest(
+        strategy,
+        data,
+        start=start + timedelta(days=1),
+        end=start + timedelta(days=len(closes)),
+        step=timedelta(days=1),
+        symbols=["BTCUSDT"],
+        interval="1d",
+        bankroll_usd=100,
+    )
+    assert result.report is not None
+    assert result.report.benchmark_pnl == pytest.approx(-50.0)
+    assert result.report.excess_pnl == pytest.approx(-25.0)
+    assert result.report.benchmark_max_drawdown == pytest.approx(0.75)
+    d = result.report.as_dict()
+    assert d["benchmark_pnl"] == pytest.approx(-50.0)
+    assert d["excess_pnl"] == pytest.approx(-25.0)
+
+
+def test_backtest_cli_supports_crypto_tsmom_daily(monkeypatch):
+    from fathom.backtest import cli
+
+    saved_runs: list[dict] = []
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    fake_rows = [
+        {
+            "open_time": start + timedelta(days=i),
+            "close_time": start + timedelta(days=i + 1),
+            "close": 100.0 + i * 2.0,
+        }
+        for i in range(40)
+    ]
+
+    class FakeCtx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def commit(self):
+            pass
+
+    monkeypatch.setattr(cli, "connection", lambda _s: FakeCtx())
+    monkeypatch.setattr(cli.repos, "load_kline_history", lambda *_a, **_k: fake_rows)
+    monkeypatch.setattr(
+        cli.repos,
+        "insert_backtest_run",
+        lambda _c, **kw: saved_runs.append(kw) or 1,
+    )
+
+    import pytest
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "--strategy",
+                "crypto_tsmom_daily",
+                "--symbol",
+                "BTCUSDT",
+                "--from",
+                "2024-01-02",
+                "--to",
+                "2024-02-10",
+                "--interval",
+                "1d",
+            ]
+        )
+    assert exc.value.code == 0
+    assert len(saved_runs) == 1
+    assert saved_runs[0]["strategy"] == "crypto_tsmom_daily"
+    assert saved_runs[0]["report"]["pnl"] > 0
+    assert "benchmark_pnl" in saved_runs[0]["report"]
+    assert "excess_pnl" in saved_runs[0]["report"]
+

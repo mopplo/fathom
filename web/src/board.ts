@@ -33,3 +33,447 @@ export function hoursToEnd(endTime: string | null | undefined, now = Date.now())
   if (Number.isNaN(t)) return null;
   return (t - now) / 3600000;
 }
+
+export type StrategyEquitySummary = {
+  strategy: string;
+  lane: string;
+  mode: string;
+  halted: boolean;
+  halt_reason: string;
+  bankroll_usd: number;
+  equity_usd: number;
+  realized_usd: number;
+  unrealized_usd: number;
+  today_pnl_usd: number;
+  loss_limit: number;
+};
+
+export function summarizeStrategyEquity({
+  controls,
+  snapshots,
+  positions,
+  dayIso,
+}: {
+  controls: Array<Record<string, unknown>>;
+  snapshots: Array<Record<string, unknown>>;
+  positions: Array<Record<string, unknown>>;
+  dayIso: string;
+}): {
+  equityByStrategy: Record<string, { t: string; equity: number }[]>;
+  todayPnlByStrategy: Record<string, number>;
+  summaryByStrategy: Record<string, StrategyEquitySummary>;
+} {
+  const equityByStrategy: Record<string, { t: string; equity: number }[]> = {};
+  const snapsByStrategy: Record<string, Array<Record<string, unknown>>> = {};
+  for (const s of snapshots) {
+    const strat = String(s.strategy ?? "");
+    if (!strat) continue;
+    const eq = Number(s.cash ?? 0) + Number(s.mtm_value ?? 0);
+    if (!equityByStrategy[strat]) equityByStrategy[strat] = [];
+    equityByStrategy[strat].push({ t: String(s.ts ?? ""), equity: eq });
+    if (!snapsByStrategy[strat]) snapsByStrategy[strat] = [];
+    snapsByStrategy[strat].push(s);
+  }
+
+  const realizedFallback: Record<string, number> = {};
+  for (const p of positions) {
+    const strat = String(p.strategy ?? "");
+    if (!strat) continue;
+    realizedFallback[strat] = (realizedFallback[strat] ?? 0) + Number(p.realized_pnl_usd ?? 0);
+  }
+
+  const todayPnlByStrategy: Record<string, number> = {};
+  const summaryByStrategy: Record<string, StrategyEquitySummary> = {};
+
+  for (const ctrl of controls) {
+    const strat = String(ctrl.strategy ?? "");
+    if (!strat) continue;
+    const bankroll = Number(ctrl.bankroll_usd ?? 0);
+    const list = snapsByStrategy[strat] ?? [];
+    const last = list.length ? list[list.length - 1] : null;
+    let equityUsd: number;
+    let realizedUsd: number;
+    let unrealizedUsd: number;
+    let todayPnl = 0;
+
+    if (last) {
+      equityUsd = Number(last.cash ?? 0) + Number(last.mtm_value ?? 0);
+      realizedUsd = Number(last.realized ?? 0);
+      unrealizedUsd = Number(last.unrealized ?? 0);
+      const firstToday = list.find((row) => String(row.ts ?? "") >= dayIso);
+      if (firstToday) {
+        const baseline = Number(firstToday.cash ?? 0) + Number(firstToday.mtm_value ?? 0);
+        todayPnl = equityUsd - baseline;
+      }
+    } else {
+      realizedUsd = realizedFallback[strat] ?? 0;
+      unrealizedUsd = 0;
+      equityUsd = bankroll + realizedUsd;
+    }
+
+    todayPnlByStrategy[strat] = todayPnl;
+    summaryByStrategy[strat] = {
+      strategy: strat,
+      lane: String(ctrl.lane || "CRYPTO"),
+      mode: String(ctrl.mode || "paper"),
+      halted: Boolean(ctrl.halted),
+      halt_reason: String(ctrl.halt_reason || ""),
+      bankroll_usd: bankroll,
+      equity_usd: equityUsd,
+      realized_usd: realizedUsd,
+      unrealized_usd: unrealizedUsd,
+      today_pnl_usd: todayPnl,
+      loss_limit: Number(ctrl.daily_loss_limit_usd ?? 0),
+    };
+  }
+
+  return { equityByStrategy, todayPnlByStrategy, summaryByStrategy };
+}
+
+export type CalibrationBucket = {
+  n: number;
+  brier_ai: number | null;
+  brier_market: number | null;
+  skill: number | null;
+  shrinkage_w: number;
+  status: "cold_start" | "blocked_negative_skill" | "calibrated";
+};
+
+export type PredCalibrationSummary = CalibrationBucket & {
+  by_category: Record<string, CalibrationBucket>;
+};
+
+function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): CalibrationBucket {
+  const n = rows.length;
+  if (n === 0) {
+    return {
+      n: 0,
+      brier_ai: null,
+      brier_market: null,
+      skill: null,
+      shrinkage_w: 1.0,
+      status: "cold_start",
+    };
+  }
+  const brierAi = rows.reduce((s, r) => s + r.brier_ai, 0) / n;
+  const brierMkt = rows.reduce((s, r) => s + r.brier_market, 0) / n;
+  const skill = brierMkt > 1e-9 ? 1.0 - brierAi / brierMkt : 0.0;
+  if (n < 10) {
+    return {
+      n,
+      brier_ai: brierAi,
+      brier_market: brierMkt,
+      skill,
+      shrinkage_w: 1.0,
+      status: "cold_start",
+    };
+  }
+  if (skill <= 0) {
+    return {
+      n,
+      brier_ai: brierAi,
+      brier_market: brierMkt,
+      skill,
+      shrinkage_w: 0.0,
+      status: "blocked_negative_skill",
+    };
+  }
+  const sampleConf = n / (n + 30.0);
+  const skillScale = Math.min(1.0, skill / 0.1);
+  return {
+    n,
+    brier_ai: brierAi,
+    brier_market: brierMkt,
+    skill,
+    shrinkage_w: Math.max(0, Math.min(1, skillScale * sampleConf)),
+    status: "calibrated",
+  };
+}
+
+export function computePredCalibration(
+  rows: Array<Record<string, unknown>>,
+): PredCalibrationSummary {
+  const clean: Array<{ brier_ai: number; brier_market: number; category: string }> = [];
+  for (const r of rows) {
+    const ai = Number(r.brier_ai);
+    const mkt = Number(r.brier_market);
+    if (!Number.isFinite(ai) || !Number.isFinite(mkt)) continue;
+    clean.push({
+      brier_ai: ai,
+      brier_market: mkt,
+      category: String(r.category || "").trim(),
+    });
+  }
+  const overall = calcBucket(clean);
+  const groups = new Map<string, Array<{ brier_ai: number; brier_market: number }>>();
+  for (const r of clean) {
+    if (!r.category) continue;
+    const g = groups.get(r.category) ?? [];
+    g.push(r);
+    groups.set(r.category, g);
+  }
+  const byCategory: Record<string, CalibrationBucket> = {};
+  for (const [cat, list] of groups.entries()) {
+    byCategory[cat] = calcBucket(list);
+  }
+  return { ...overall, by_category: byCategory };
+}
+
+function shortMarketLabel(symbolOrMarket: string): string {
+  if (symbolOrMarket.startsWith("0x") && symbolOrMarket.length > 14) {
+    return `${symbolOrMarket.slice(0, 6)}…${symbolOrMarket.slice(-4)}`;
+  }
+  return symbolOrMarket;
+}
+
+export type CollapsedOrder = Record<string, unknown> & {
+  title: string;
+  repeat_count: number;
+};
+
+export function collapseRecentOrders(
+  orders: Array<Record<string, unknown>>,
+  marketQuestions: Map<string, string>,
+): CollapsedOrder[] {
+  const out: CollapsedOrder[] = [];
+  for (const row of orders) {
+    const sym = String(row.symbol_or_market ?? "");
+    const sig = (row.signal_json && typeof row.signal_json === "object"
+      ? row.signal_json
+      : null) as Record<string, unknown> | null;
+    const sigQ = sig && typeof sig.question === "string" ? sig.question : "";
+    const title = marketQuestions.get(sym) || sigQ || shortMarketLabel(sym);
+
+    const status = String(row.status ?? "");
+    const rejectReason = String(row.reject_reason ?? "");
+    const prev = out.length ? out[out.length - 1] : null;
+    const canMerge =
+      prev &&
+      status === "rejected" &&
+      rejectReason !== "" &&
+      String(prev.status ?? "") === "rejected" &&
+      String(prev.reject_reason ?? "") === rejectReason &&
+      String(prev.strategy ?? "") === String(row.strategy ?? "") &&
+      String(prev.symbol_or_market ?? "") === sym &&
+      String(prev.side ?? "") === String(row.side ?? "");
+
+    if (canMerge && prev) {
+      prev.repeat_count += 1;
+    } else {
+      out.push({ ...row, title, repeat_count: 1 });
+    }
+  }
+  return out;
+}
+
+export type EnrichedOpenPosition = {
+  strategy: string;
+  lane: string;
+  mode: string;
+  symbol_or_market: string;
+  title: string;
+  side: string;
+  qty: number;
+  avg_price: number;
+  mark_price: number;
+  notional_usd: number;
+  unrealized_usd: number;
+  age_hours: number | null;
+};
+
+export function enrichOpenPositions({
+  positions,
+  marketQuestions,
+  predYesPrices,
+  cryptoMarks,
+  nowMs = Date.now(),
+}: {
+  positions: Array<Record<string, unknown>>;
+  marketQuestions: Map<string, string>;
+  predYesPrices: Map<string, number>;
+  cryptoMarks: Map<string, number>;
+  nowMs?: number;
+}): EnrichedOpenPosition[] {
+  const out: EnrichedOpenPosition[] = [];
+  for (const p of positions) {
+    const qty = Number(p.qty ?? 0);
+    if (!(qty > 0)) continue;
+    const lane = String(p.lane || "CRYPTO");
+    const sym = String(p.symbol_or_market ?? "");
+    const side = String(p.side || "long").toLowerCase();
+    const avg = Number(p.avg_price ?? 0);
+
+    let mark = avg;
+    if (lane === "PRED") {
+      const yesPx = predYesPrices.get(sym);
+      if (yesPx != null && Number.isFinite(yesPx)) {
+        mark = side === "no" ? 1 - yesPx : yesPx;
+      }
+    } else {
+      const cm = cryptoMarks.get(sym);
+      if (cm != null && Number.isFinite(cm) && cm > 0) {
+        mark = cm;
+      }
+    }
+
+    const openedIso = String(p.opened_at || p.updated_at || "");
+    const openedMs = openedIso ? Date.parse(openedIso) : Number.NaN;
+    const ageHours = Number.isFinite(openedMs) ? Math.max(0, (nowMs - openedMs) / 3_600_000) : null;
+
+    out.push({
+      strategy: String(p.strategy ?? ""),
+      lane,
+      mode: String(p.mode || "paper"),
+      symbol_or_market: sym,
+      title: marketQuestions.get(sym) || shortMarketLabel(sym),
+      side,
+      qty,
+      avg_price: avg,
+      mark_price: mark,
+      notional_usd: mark * qty,
+      unrealized_usd: (mark - avg) * qty,
+      age_hours: ageHours,
+    });
+  }
+  return out;
+}
+
+export type ChainKindSummary = {
+  kind: string;
+  total: number;
+  n_1h: number;
+  mean_ret_1h: number | null;
+  win_rate_1h: number | null;
+  n_4h: number;
+  mean_ret_4h: number | null;
+  win_rate_4h: number | null;
+  n_24h: number;
+  mean_ret_24h: number | null;
+  win_rate_24h: number | null;
+};
+
+export function summarizeChainSignals(rows: Array<Record<string, unknown>>): ChainKindSummary[] {
+  const buckets = new Map<string, Array<Record<string, unknown>>>();
+  for (const r of rows) {
+    const kind = String(r.kind || "");
+    if (!kind) continue;
+    const list = buckets.get(kind) ?? [];
+    list.push(r);
+    buckets.set(kind, list);
+  }
+  const stats = (items: Array<Record<string, unknown>>, col: string) => {
+    const vals: number[] = [];
+    for (const x of items) {
+      if (x[col] == null) continue;
+      const v = Number(x[col]);
+      if (Number.isFinite(v)) vals.push(v);
+    }
+    if (!vals.length) return { n: 0, mean: null, win: null };
+    return {
+      n: vals.length,
+      mean: vals.reduce((a, b) => a + b, 0) / vals.length,
+      win: vals.filter((v) => v > 0).length / vals.length,
+    };
+  };
+
+  const out: ChainKindSummary[] = [];
+  for (const [kind, items] of buckets.entries()) {
+    const h1 = stats(items, "ret_1h");
+    const h4 = stats(items, "ret_4h");
+    const h24 = stats(items, "ret_24h");
+    out.push({
+      kind,
+      total: items.length,
+      n_1h: h1.n,
+      mean_ret_1h: h1.mean,
+      win_rate_1h: h1.win,
+      n_4h: h4.n,
+      mean_ret_4h: h4.mean,
+      win_rate_4h: h4.win,
+      n_24h: h24.n,
+      mean_ret_24h: h24.mean,
+      win_rate_24h: h24.win,
+    });
+  }
+  out.sort((a, b) => b.total - a.total);
+  return out;
+}
+
+export type DeskAlert = {
+  id: string;
+  level: "bad" | "warn" | "info";
+  lane: string;
+  title: string;
+  detail: string;
+};
+
+export function buildDeskAlerts({
+  controls,
+  openPositions,
+  predCalibration,
+  heartbeats,
+}: {
+  controls: Array<Record<string, unknown>>;
+  openPositions: Array<Record<string, unknown>>;
+  predCalibration: PredCalibrationSummary;
+  heartbeats: Record<string, { health: string; age_min: number | null; error: string | null }>;
+}): DeskAlert[] {
+  const alerts: DeskAlert[] = [];
+
+  for (const ctrl of controls) {
+    const strat = String(ctrl.strategy ?? "");
+    const lane = String(ctrl.lane || "CRYPTO");
+    if (ctrl.halted) {
+      const reason = String(ctrl.halt_reason || "manual");
+      alerts.push({
+        id: `halt:${strat}`,
+        level: reason === "kill" ? "bad" : "warn",
+        lane,
+        title: `${strat} halted (${reason})`,
+        detail:
+          reason === "daily_loss_limit"
+            ? "New entries paused; live halts auto-clear at 00:00 UTC or via /resume."
+            : "Strategy paused; resume from Strategies / Telegram when ready.",
+      });
+    }
+    const maxOpen = Number(ctrl.max_open_positions ?? 0);
+    if (maxOpen > 0) {
+      const openCount = openPositions.filter((p) => String(p.strategy ?? "") === strat).length;
+      if (openCount >= maxOpen) {
+        alerts.push({
+          id: `cap:${strat}`,
+          level: "info",
+          lane,
+          title: `${strat} at position cap (${openCount}/${maxOpen})`,
+          detail: "New signals in this strategy will queue behind existing open risk.",
+        });
+      }
+    }
+  }
+
+  if (predCalibration.status === "blocked_negative_skill") {
+    alerts.push({
+      id: "pred:calibration_gate",
+      level: "warn",
+      lane: "PRED",
+      title: `PRED calibration gate active · shrinkage weight 0%`,
+      detail: `AI Brier ${predCalibration.brier_ai?.toFixed(3)} trails market ${predCalibration.brier_market?.toFixed(3)} (n=${predCalibration.n}). Orders paused automatically while scan keeps collecting forecasts.`,
+    });
+  }
+
+  for (const [name, hb] of Object.entries(heartbeats)) {
+    if (hb.health === "bad" || hb.health === "warn") {
+      alerts.push({
+        id: `job:${name}`,
+        level: hb.health === "bad" ? "bad" : "warn",
+        lane: "SYS",
+        title: `Job ${name} is ${hb.health === "bad" ? "failing" : "stale"}`,
+        detail: hb.error
+          ? hb.error.slice(0, 140)
+          : `Last heartbeat ${hb.age_min != null ? `${Math.round(hb.age_min)}m ago` : "missing"}.`,
+      });
+    }
+  }
+
+  return alerts;
+}

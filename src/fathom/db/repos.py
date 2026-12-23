@@ -954,19 +954,106 @@ def insert_exec_fill(
 
 
 def today_exec_pnl(conn: psycopg.Connection, strategy: str, mode: str) -> float:
-    row = conn.execute(
-        """
+    extended_sql = """
+        SELECT COALESCE(SUM(COALESCE(f.realized_pnl_usd, 0)), 0) AS pnl
+        FROM exec_fills f
+        LEFT JOIN exec_orders o ON o.id = f.order_id
+        WHERE COALESCE(f.strategy, o.strategy) = %s AND f.mode = %s
+          AND f.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
+                            AT TIME ZONE 'UTC'
+    """
+    legacy_sql = """
         SELECT COALESCE(SUM(COALESCE(f.realized_pnl_usd, 0)), 0) AS pnl
         FROM exec_fills f
         JOIN exec_orders o ON o.id = f.order_id
         WHERE o.strategy = %s AND o.mode = %s
           AND f.created_at >= date_trunc('day', NOW() AT TIME ZONE 'UTC')
                             AT TIME ZONE 'UTC'
-        """,
-        (strategy, mode),
-    ).fetchone()
+    """
+    try:
+        conn.execute("SAVEPOINT fathom_today_pnl")
+        row = conn.execute(extended_sql, (strategy, mode)).fetchone()
+        conn.execute("RELEASE SAVEPOINT fathom_today_pnl")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_today_pnl")
+        except Exception:
+            conn.rollback()
+        row = conn.execute(legacy_sql, (strategy, mode)).fetchone()
     assert row is not None
     return float(row["pnl"])
+
+
+def today_equity_change(
+    conn: psycopg.Connection,
+    strategy: str,
+    mode: str,
+    *,
+    current_equity: float | None = None,
+) -> float | None:
+    """Return today's equity change vs first snapshot of the UTC day, or None if unavailable."""
+    try:
+        conn.execute("SAVEPOINT fathom_today_eq")
+        first_row = conn.execute(
+            """
+            SELECT cash + mtm_value AS equity
+            FROM equity_snapshots
+            WHERE strategy = %s AND mode = %s
+              AND ts >= date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+            ORDER BY ts ASC
+            LIMIT 1
+            """,
+            (strategy, mode),
+        ).fetchone()
+        if not first_row:
+            conn.execute("RELEASE SAVEPOINT fathom_today_eq")
+            return None
+        baseline = float(first_row["equity"])
+        if current_equity is None:
+            last_row = conn.execute(
+                """
+                SELECT cash + mtm_value AS equity
+                FROM equity_snapshots
+                WHERE strategy = %s AND mode = %s
+                ORDER BY ts DESC
+                LIMIT 1
+                """,
+                (strategy, mode),
+            ).fetchone()
+            conn.execute("RELEASE SAVEPOINT fathom_today_eq")
+            if not last_row:
+                return None
+            return float(last_row["equity"]) - baseline
+        conn.execute("RELEASE SAVEPOINT fathom_today_eq")
+        return float(current_equity) - baseline
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_today_eq")
+        except Exception:
+            conn.rollback()
+        return None
+
+
+def latest_pred_prices(
+    conn: psycopg.Connection, market_ids: set[str] | list[str]
+) -> dict[str, float]:
+    ids = list(market_ids)
+    if not ids:
+        return {}
+    rows = conn.execute(
+        """
+        SELECT DISTINCT ON (market_id) market_id, yes_price
+        FROM candidates
+        WHERE market_id = ANY(%s)
+        ORDER BY market_id, created_at DESC
+        """,
+        (ids,),
+    ).fetchall()
+    return {
+        str(r["market_id"]): float(r["yes_price"])
+        for r in rows
+        if r.get("yes_price") is not None
+    }
 
 
 def last_order_age_seconds(
@@ -1080,6 +1167,29 @@ def upsert_chain_pair(conn: psycopg.Connection, pair: dict[str, Any]) -> None:
     )
 
 
+def has_recent_chain_signal(
+    conn: psycopg.Connection,
+    *,
+    chain_id: str,
+    pair_address: str,
+    kind: str,
+    cooldown_minutes: int = 60,
+) -> bool:
+    row = conn.execute(
+        """
+        SELECT 1
+        FROM chain_signals
+        WHERE chain_id = %s
+          AND pair_address = %s
+          AND kind = %s
+          AND created_at >= NOW() - (%s * INTERVAL '1 minute')
+        LIMIT 1
+        """,
+        (chain_id, pair_address, kind, int(cooldown_minutes)),
+    ).fetchone()
+    return row is not None
+
+
 def insert_chain_signal(
     conn: psycopg.Connection,
     *,
@@ -1089,32 +1199,125 @@ def insert_chain_signal(
     score: float,
     reason: str,
     snapshot: dict[str, Any] | None = None,
+    entry_price_usd: float | None = None,
 ) -> int:
-    row = conn.execute(
-        """
-        INSERT INTO chain_signals
-          (pair_address, chain_id, kind, score, reason, snapshot)
-        VALUES
-          (%(pair_address)s, %(chain_id)s, %(kind)s, %(score)s, %(reason)s, %(snapshot)s::jsonb)
-        RETURNING id
-        """,
-        {
-            "pair_address": pair_address,
-            "chain_id": chain_id,
-            "kind": kind,
-            "score": score,
-            "reason": reason,
-            "snapshot": json.dumps(snapshot or {}),
-        },
-    ).fetchone()
+    params = {
+        "pair_address": pair_address,
+        "chain_id": chain_id,
+        "kind": kind,
+        "score": score,
+        "reason": reason,
+        "snapshot": json.dumps(snapshot or {}),
+        "entry_price_usd": entry_price_usd,
+    }
+    try:
+        conn.execute("SAVEPOINT fathom_chain_sig_insert")
+        row = conn.execute(
+            """
+            INSERT INTO chain_signals
+              (pair_address, chain_id, kind, score, reason, snapshot, entry_price_usd)
+            VALUES
+              (%(pair_address)s, %(chain_id)s, %(kind)s, %(score)s, %(reason)s,
+               %(snapshot)s::jsonb, %(entry_price_usd)s)
+            RETURNING id
+            """,
+            params,
+        ).fetchone()
+        conn.execute("RELEASE SAVEPOINT fathom_chain_sig_insert")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_chain_sig_insert")
+        except Exception:
+            conn.rollback()
+        row = conn.execute(
+            """
+            INSERT INTO chain_signals
+              (pair_address, chain_id, kind, score, reason, snapshot)
+            VALUES
+              (%(pair_address)s, %(chain_id)s, %(kind)s, %(score)s, %(reason)s, %(snapshot)s::jsonb)
+            RETURNING id
+            """,
+            params,
+        ).fetchone()
     assert row is not None
     return int(row["id"])
+
+
+def list_chain_pairs_needing_eval(
+    conn: psycopg.Connection, *, limit: int = 20
+) -> list[tuple[str, str]]:
+    """Return distinct (chain_id, pair_address) with signals due for +1h/+4h/+24h return marks."""
+    try:
+        conn.execute("SAVEPOINT fathom_chain_need_eval")
+        rows = conn.execute(
+            """
+            SELECT DISTINCT chain_id, pair_address
+            FROM chain_signals
+            WHERE created_at >= NOW() - INTERVAL '36 hours'
+              AND created_at <= NOW() - INTERVAL '55 minutes'
+              AND (
+                ret_1h IS NULL
+                OR (created_at <= NOW() - INTERVAL '4 hours' AND ret_4h IS NULL)
+                OR (created_at <= NOW() - INTERVAL '24 hours' AND ret_24h IS NULL)
+              )
+            LIMIT %s
+            """,
+            (limit,),
+        ).fetchall()
+        conn.execute("RELEASE SAVEPOINT fathom_chain_need_eval")
+        return [(str(r["chain_id"]), str(r["pair_address"])) for r in rows]
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_chain_need_eval")
+        except Exception:
+            conn.rollback()
+        return []
+
+
+def backfill_chain_signal_returns(conn: psycopg.Connection) -> dict[str, int]:
+    """Backfill +1h/+4h/+24h forward returns on chain_signals from fresh chain_pairs marks."""
+    counts = {"ret_1h": 0, "ret_4h": 0, "ret_24h": 0}
+    entry_expr = (
+        "COALESCE(s.entry_price_usd, NULLIF(s.snapshot->>'price_usd', '')::double precision)"
+    )
+    horizons = [
+        ("ret_1h", "1 hour", "45 minutes"),
+        ("ret_4h", "4 hours", "3 hours"),
+        ("ret_24h", "24 hours", "20 hours"),
+    ]
+    try:
+        conn.execute("SAVEPOINT fathom_chain_backfill")
+        for col, age_iv, fresh_iv in horizons:
+            cur = conn.execute(
+                f"""
+                UPDATE chain_signals s
+                SET {col} = (p.price_usd - {entry_expr}) / {entry_expr},
+                    entry_price_usd = COALESCE(s.entry_price_usd, {entry_expr}),
+                    evaluated_at = NOW()
+                FROM chain_pairs p
+                WHERE p.chain_id = s.chain_id
+                  AND p.pair_address = s.pair_address
+                  AND s.{col} IS NULL
+                  AND s.created_at <= NOW() - INTERVAL '{age_iv}'
+                  AND p.updated_at >= s.created_at + INTERVAL '{fresh_iv}'
+                  AND p.price_usd IS NOT NULL AND p.price_usd > 0
+                  AND {entry_expr} IS NOT NULL AND {entry_expr} > 0
+                """
+            )
+            counts[col] = int(cur.rowcount or 0)
+        conn.execute("RELEASE SAVEPOINT fathom_chain_backfill")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK TO SAVEPOINT fathom_chain_backfill")
+        except Exception:
+            conn.rollback()
+    return counts
 
 
 def settle_pred_exec_positions(
     conn: psycopg.Connection, *, market_id: str, outcome_yes: bool
 ) -> int:
-    """Mark PRED paper positions flat and realize PnL when market resolves."""
+    """Mark PRED paper positions flat, append settlement fill, and realize PnL."""
     rows = conn.execute(
         """
         SELECT * FROM exec_positions
@@ -1130,6 +1333,37 @@ def settle_pred_exec_positions(
         settle_price = 1.0 if outcome_yes else 0.0
         pnl = (settle_price - avg) * qty
         new_realized = float(pos["realized_pnl_usd"]) + pnl
+        fill_id = f"settle:{pos['strategy']}:{market_id}"
+        try:
+            conn.execute("SAVEPOINT fathom_settle_fill")
+            conn.execute(
+                """
+                INSERT INTO exec_fills (
+                  order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id,
+                  realized_pnl_usd, source, strategy, lane, symbol_or_market, side
+                )
+                SELECT
+                  NULL, %(price)s, %(qty)s, 0, 0, 'paper', %(fill_id)s,
+                  %(realized)s, 'settlement', %(strategy)s, 'PRED', %(symbol)s, 'sell'
+                WHERE NOT EXISTS (
+                  SELECT 1 FROM exec_fills WHERE venue_fill_id = %(fill_id)s
+                )
+                """,
+                {
+                    "price": settle_price,
+                    "qty": qty,
+                    "fill_id": fill_id,
+                    "realized": pnl,
+                    "strategy": pos["strategy"],
+                    "symbol": market_id,
+                },
+            )
+            conn.execute("RELEASE SAVEPOINT fathom_settle_fill")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK TO SAVEPOINT fathom_settle_fill")
+            except Exception:
+                conn.rollback()
         upsert_exec_position(
             conn,
             strategy=pos["strategy"],

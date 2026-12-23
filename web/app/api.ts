@@ -76,6 +76,8 @@ export type StrategyRow = {
   trades: number | null;
   max_drawdown: number | null;
   pnl: number | null;
+  benchmark_pnl?: number | null;
+  excess_pnl?: number | null;
   min_samples: number;
   max_drawdown_pct: number;
 };
@@ -120,6 +122,56 @@ export type Heartbeat = {
   error: string | null;
 };
 
+export type DeskAlert = {
+  id: string;
+  level: "bad" | "warn" | "info";
+  lane: string;
+  title: string;
+  detail: string;
+};
+
+export type StrategyPortfolioRow = {
+  strategy: string;
+  lane: string;
+  mode: string;
+  halted: boolean;
+  halt_reason: string;
+  bankroll_usd: number;
+  equity_usd: number;
+  realized_usd: number;
+  unrealized_usd: number;
+  today_pnl_usd: number;
+  loss_limit: number;
+};
+
+export type OpenPositionRow = {
+  strategy: string;
+  lane: string;
+  mode: string;
+  symbol_or_market: string;
+  title: string;
+  side: string;
+  qty: number;
+  avg_price: number;
+  mark_price: number;
+  notional_usd: number;
+  unrealized_usd: number;
+  age_hours: number | null;
+};
+
+export type PromotionRow = {
+  strategy: string;
+  lane: string;
+  mode: string;
+  halted: boolean;
+  samples: number;
+  min_samples: number;
+  max_drawdown_pct: number | null;
+  limit_drawdown_pct: number;
+  edge_ok: boolean;
+  stage: "LIVE" | "READY" | "PAPER" | "RESEARCH";
+};
+
 export type OverviewResponse = {
   generated_at: string;
   heartbeats: {
@@ -144,6 +196,73 @@ export type OverviewResponse = {
     mean_brier_market: number | null;
     ai_beats_market: boolean | null;
   };
+  portfolio?: {
+    total: {
+      bankroll_usd: number;
+      equity_usd: number;
+      realized_usd: number;
+      unrealized_usd: number;
+      today_pnl_usd: number;
+    };
+    strategies: StrategyPortfolioRow[];
+    equity_series: Record<string, { t: string; equity: number }[]>;
+  };
+  ai_edge?: {
+    pred: {
+      n: number;
+      brier_ai: number | null;
+      brier_market: number | null;
+      skill: number | null;
+      shrinkage_w: number;
+      status: "cold_start" | "blocked_negative_skill" | "calibrated";
+      by_category: Record<
+        string,
+        {
+          n: number;
+          brier_ai: number | null;
+          brier_market: number | null;
+          skill: number | null;
+          shrinkage_w: number;
+          status: string;
+        }
+      >;
+      top_positive: Array<{
+        market_id: string;
+        question: string;
+        side: "YES" | "NO";
+        p_raw: number;
+        p_cal: number;
+        m: number;
+        net_edge: number;
+      }>;
+    };
+    crypto: Array<{
+      strategy: string;
+      version: string | null;
+      trades: number | null;
+      pnl: number | null;
+      benchmark_pnl: number | null;
+      excess_pnl: number | null;
+      max_drawdown: number | null;
+      created_at: string | null;
+    }>;
+    chain: Array<{
+      kind: string;
+      total: number;
+      n_1h: number;
+      mean_ret_1h: number | null;
+      win_rate_1h: number | null;
+      n_4h: number;
+      mean_ret_4h: number | null;
+      win_rate_4h: number | null;
+      n_24h: number;
+      mean_ret_24h: number | null;
+      win_rate_24h: number | null;
+    }>;
+  };
+  alerts?: DeskAlert[];
+  open_positions?: OpenPositionRow[];
+  promotion?: PromotionRow[];
   recent_orders: Array<Record<string, unknown>>;
 };
 
