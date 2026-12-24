@@ -69,6 +69,8 @@ class Settings(BaseSettings):
     min_hours_to_end: float = Field(default=6.0, alias="MIN_HOURS_TO_END")
     max_hours_to_end: float = Field(default=2160.0, alias="MAX_HOURS_TO_END")
     category_blacklist: str = Field(default="", alias="CATEGORY_BLACKLIST")
+    # Price BTC/ETH threshold markets with a volatility model instead of the LLM.
+    quant_price_markets_enabled: bool = Field(default=True, alias="QUANT_PRICE_MARKETS_ENABLED")
     # PRED A/B: half the markets are estimated without seeing the market price.
     pred_ab_enabled: bool = Field(default=True, alias="PRED_AB_ENABLED")
     # Which arm drives trades and calibration: "informed" (sees the price) or "blind".
