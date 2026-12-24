@@ -99,6 +99,35 @@ def test_cex_ma_backtest_matches_hand_calc():
     assert result.report.win_rate == 0
 
 
+def test_multi_symbol_backtest_sums_realized_pnl_across_symbols():
+    from fathom.portfolio.sizer import SizerConfig
+
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    closes = [10, 10, 10, 10, 10, 20, 20, 20, 5]
+    data = ReplayMarketData(
+        bars={
+            ("BTCUSDT", "1d"): _daily(closes, start),
+            ("ETHUSDT", "1d"): _daily(closes, start),
+        }
+    )
+    strategy = CexMaStrategy(["BTCUSDT", "ETHUSDT"], fast=2, slow=5, interval="1d")
+    result = run_backtest(
+        strategy,
+        data,
+        start=start + timedelta(days=1),
+        end=start + timedelta(days=len(closes)),
+        step=timedelta(days=1),
+        symbols=["BTCUSDT", "ETHUSDT"],
+        interval="1d",
+        bankroll_usd=200,
+        sizer=SizerConfig(sleeve_usd=100, bankroll_usd=200),
+    )
+    assert result.report is not None
+    assert result.report.trades == 4
+    assert result.report.pnl == -150
+    assert result.equity[-1] == 50
+
+
 def test_probability_scores():
     brier, log_loss = probability_scores([(0.8, 1), (0.2, 0)])
     assert brier is not None and brier < 0.1
