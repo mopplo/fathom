@@ -69,6 +69,12 @@ class Settings(BaseSettings):
     min_hours_to_end: float = Field(default=6.0, alias="MIN_HOURS_TO_END")
     max_hours_to_end: float = Field(default=2160.0, alias="MAX_HOURS_TO_END")
     category_blacklist: str = Field(default="", alias="CATEGORY_BLACKLIST")
+    # PRED A/B: half the markets are estimated without seeing the market price.
+    pred_ab_enabled: bool = Field(default=True, alias="PRED_AB_ENABLED")
+    # Which arm drives trades and calibration: "informed" (sees the price) or "blind".
+    pred_prompt_variant: str = Field(default="informed", alias="PRED_PROMPT_VARIANT")
+    # When set, calibration only counts forecasts made by this model. Empty = any model.
+    pred_calibration_model: str = Field(default="", alias="PRED_CALIBRATION_MODEL")
 
     scan_target_markets: int = Field(default=40, alias="SCAN_TARGET_MARKETS")
     scan_max_pages: int = Field(default=5, alias="SCAN_MAX_PAGES")

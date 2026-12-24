@@ -217,6 +217,19 @@ export type OverviewResponse = {
       skill_ci_high?: number | null;
       shrinkage_w: number;
       status: "cold_start" | "blocked_negative_skill" | "blocked_uncertain" | "calibrated";
+      arms?: Array<{
+        prompt_version: string;
+        model: string;
+        active: boolean;
+        n: number;
+        brier_ai: number | null;
+        brier_market: number | null;
+        skill: number | null;
+        skill_ci_low: number | null;
+        skill_ci_high: number | null;
+        shrinkage_w: number;
+        status: string;
+      }>;
       by_category: Record<
         string,
         {

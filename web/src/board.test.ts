@@ -5,6 +5,7 @@ import {
   buildDeskAlerts,
   collapseRecentOrders,
   computePredCalibration,
+  groupCalibrationByVersion,
   enrichOpenPositions,
   laneForVenue,
   liveEdge,
@@ -131,6 +132,30 @@ describe("board helpers", () => {
       Array.from({ length: 30 }, () => ({ brier_ai: 0.16, brier_market: 0.2 })),
     );
     assert.ok(Math.abs((clear.skill_ci_low ?? 0) - 0.2) < 1e-9);
+  });
+
+  it("groups outcomes by prompt version and model so arms never mix", () => {
+    const mk = (n: number, ai: number, version: string, model: string, at: string) =>
+      Array.from({ length: n }, () => ({
+        brier_ai: ai,
+        brier_market: 0.2,
+        created_at: at,
+        forecasts: { prompt_version: version, model },
+      }));
+    const groups = groupCalibrationByVersion([
+      ...mk(30, 0.25, "v0.1.0", "kimi-k3", "2026-12-20T00:00:00Z"),
+      ...mk(30, 0.3, "v0.1.0-blind", "kimi-k3", "2026-12-21T00:00:00Z"),
+      ...mk(12, 0.1, "qv1", "quant_lognormal", "2026-12-22T00:00:00Z"),
+      { brier_ai: 0.1, brier_market: 0.2, forecasts: null },
+      { brier_ai: 0.1, brier_market: 0.2, forecasts: [{ prompt_version: "v0.1.0", model: "kimi-k3" }] },
+    ]);
+    const byKey = Object.fromEntries(groups.map((g) => [`${g.prompt_version}|${g.model}`, g]));
+    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.n, 31);
+    assert.equal(byKey["v0.1.0-blind|kimi-k3"].bucket.n, 30);
+    assert.equal(byKey["qv1|quant_lognormal"].bucket.status, "calibrated");
+    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.status, "blocked_negative_skill");
+    assert.equal(groups.length, 4);
+    assert.equal(groups.find((g) => g.prompt_version === "unknown")?.bucket.n, 1);
   });
 
   it("collapses consecutive duplicate rejected orders and resolves market question", () => {

@@ -6,6 +6,7 @@ import {
   buildDeskAlerts,
   collapseRecentOrders,
   computePredCalibration,
+  groupCalibrationByVersion,
   enrichOpenPositions,
   hoursToEnd,
   laneForVenue,
@@ -319,6 +320,28 @@ async function fetchChainReturns(
   return rows;
 }
 
+/** Keep in step with PRED_PROMPT_VERSION / PRED_PROMPT_VARIANT on the Fly runner. */
+const ACTIVE_PRED_PROMPT_VERSION = "v0.1.0";
+
+async function fetchMarketCategories(
+  db: ReturnType<typeof supabase>,
+  ids: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const chunk = 80;
+  const parts: string[][] = [];
+  for (let i = 0; i < ids.length; i += chunk) parts.push(ids.slice(i, i + chunk));
+  const results = await Promise.all(
+    parts.map((part) => db.from("markets").select("market_id,category").in("market_id", part)),
+  );
+  for (const { data } of results) {
+    for (const m of data ?? []) {
+      if (m.category) out.set(String(m.market_id), String(m.category));
+    }
+  }
+  return out;
+}
+
 async function fetchBinancePrices(symbols: string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (!symbols.length) return out;
@@ -386,7 +409,7 @@ app.get("/api/overview", async (c) => {
     db.from("chain_signals").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
     db.from("candidates").select("*", { count: "exact", head: true }),
     db.from("forecasts").select("*", { count: "exact", head: true }),
-    db.from("outcomes").select("market_id,brier_ai,brier_market"),
+    db.from("outcomes").select("market_id,brier_ai,brier_market,created_at,forecasts(prompt_version,model)"),
     db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
     db.from("exec_controls").select("*").order("strategy"),
     db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
@@ -401,6 +424,7 @@ app.get("/api/overview", async (c) => {
     db
       .from("forecasts")
       .select("market_id,p,m,confidence,created_at")
+      .eq("prompt_version", ACTIVE_PRED_PROMPT_VERSION)
       .order("created_at", { ascending: false })
       .limit(120),
     db
@@ -467,11 +491,29 @@ app.get("/api/overview", async (c) => {
     }
   }
 
-  const outcomeRows = (outcomes ?? []).map((r) => ({
-    brier_ai: r.brier_ai,
-    brier_market: r.brier_market,
-    category: marketCategory.get(String(r.market_id ?? "")) ?? "",
-  }));
+  // Categories come from `markets` for every settled market, not just the first 600 listed.
+  const settledIds = [...new Set((outcomes ?? []).map((r) => String(r.market_id ?? "")).filter(Boolean))];
+  const settledCategory = await fetchMarketCategories(db, settledIds);
+  const calibrationGroups = groupCalibrationByVersion(outcomes ?? []);
+  // Same selection as the Python gate: the active prompt version, newest model.
+  const activeGroup = calibrationGroups.find((g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION);
+  const outcomeRows = (outcomes ?? [])
+    .filter((r) => {
+      const fc = Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts;
+      return (
+        activeGroup != null &&
+        fc?.prompt_version === activeGroup.prompt_version &&
+        fc?.model === activeGroup.model
+      );
+    })
+    .map((r) => ({
+      brier_ai: r.brier_ai,
+      brier_market: r.brier_market,
+      category:
+        settledCategory.get(String(r.market_id ?? "")) ??
+        marketCategory.get(String(r.market_id ?? "")) ??
+        "",
+    }));
   const predCal = computePredCalibration(outcomeRows);
 
   // Calibrated actionable PRED opportunities (positive net edge after 1.5% cost only)
@@ -742,6 +784,12 @@ app.get("/api/overview", async (c) => {
       pred: {
         ...predCal,
         top_positive: topPositivePred.slice(0, 5),
+        arms: calibrationGroups.map((g) => ({
+          prompt_version: g.prompt_version,
+          model: g.model,
+          active: g === activeGroup,
+          ...g.bucket,
+        })),
       },
       crypto: cryptoEvidence,
       chain: chainEvidence,

@@ -12,6 +12,7 @@ from fathom.notify.telegram import TelegramNotifier
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.budget import BudgetBreaker
 from fathom.research.client import OpenCodeGoClient
+from fathom.research.prompts import variant_for_market
 from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
 from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
@@ -113,7 +114,12 @@ def run(
                                     detail["skipped_budget"] += 1
                                     continue
 
-                                result = research.estimate(candidate)
+                                variant = (
+                                    variant_for_market(candidate.market_id)
+                                    if settings.pred_ab_enabled
+                                    else "informed"
+                                )
+                                result = research.estimate(candidate, variant=variant)
                                 budget.record(result.cost_usd)
                                 if result.estimate is None:
                                     logger.warning(

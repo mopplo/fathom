@@ -22,7 +22,7 @@ class FakeResearch:
     def triage_worth_estimating(self, candidate):
         return True, 0.01
 
-    def estimate(self, candidate):
+    def estimate(self, candidate, variant="informed"):
         self.calls += 1
         if self.fail_market and candidate.market_id == self.fail_market:
             raise RuntimeError("boom")

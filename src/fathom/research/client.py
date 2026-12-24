@@ -9,7 +9,13 @@ import httpx
 from fathom.core.config import Settings, get_settings
 from fathom.core.models import Candidate, ForecastEstimate
 from fathom.research.estimate import parse_estimate_json
-from fathom.research.prompts import ESTIMATE_SYSTEM, ESTIMATE_USER_TEMPLATE, PROMPT_VERSION
+from fathom.research.prompts import (
+    ESTIMATE_SYSTEM,
+    ESTIMATE_SYSTEM_BLIND,
+    ESTIMATE_USER_TEMPLATE,
+    ESTIMATE_USER_TEMPLATE_BLIND,
+    prompt_version_for,
+)
 
 
 @dataclass
@@ -133,32 +139,42 @@ class OpenCodeGoClient:
         # Unknown shape: default to estimating
         return True, cost
 
-    def estimate(self, candidate: Candidate) -> ResearchResult:
+    def estimate(self, candidate: Candidate, variant: str = "informed") -> ResearchResult:
+        prompt_version = prompt_version_for(variant)
         if not self.settings.opencode_api_key:
             return ResearchResult(
                 estimate=None,
                 triaged_in=True,
                 model=self.settings.opencode_chat_model,
-                prompt_version=PROMPT_VERSION,
+                prompt_version=prompt_version,
                 tokens_in=0,
                 tokens_out=0,
                 cost_usd=0.0,
                 error="missing_opencode_api_key",
             )
-        user = ESTIMATE_USER_TEMPLATE.format(
-            question=candidate.question,
-            venue=candidate.venue,
-            market_id=candidate.market_id,
-            m=candidate.yes_price,
-            liquidity=candidate.liquidity,
-            volume_24h=candidate.volume_24h,
-            hours_to_end=candidate.hours_to_end,
-            category=candidate.category,
-        )
+        if variant == "blind":
+            system = ESTIMATE_SYSTEM_BLIND
+            user = ESTIMATE_USER_TEMPLATE_BLIND.format(
+                question=candidate.question,
+                hours_to_end=candidate.hours_to_end,
+                category=candidate.category,
+            )
+        else:
+            system = ESTIMATE_SYSTEM
+            user = ESTIMATE_USER_TEMPLATE.format(
+                question=candidate.question,
+                venue=candidate.venue,
+                market_id=candidate.market_id,
+                m=candidate.yes_price,
+                liquidity=candidate.liquidity,
+                volume_24h=candidate.volume_24h,
+                hours_to_end=candidate.hours_to_end,
+                category=candidate.category,
+            )
         payload: dict[str, Any] = {
             "model": self.settings.opencode_chat_model,
             "messages": [
-                {"role": "system", "content": ESTIMATE_SYSTEM},
+                {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
             "temperature": 0.2,
@@ -191,7 +207,7 @@ class OpenCodeGoClient:
             estimate=estimate,
             triaged_in=True,
             model=self.settings.opencode_chat_model,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_version,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             cost_usd=cost,

@@ -262,6 +262,35 @@ export function computePredCalibration(
   return { ...overall, by_category: byCategory };
 }
 
+export type CalibrationGroup = {
+  prompt_version: string;
+  model: string;
+  last_at: string | null;
+  bucket: CalibrationBucket;
+};
+
+/** Settled outcomes grouped by the prompt version and model that produced the forecast. */
+export function groupCalibrationByVersion(rows: Array<Record<string, unknown>>): CalibrationGroup[] {
+  const groups = new Map<string, { version: string; model: string; last: string | null; rows: Array<{ brier_ai: number; brier_market: number }> }>();
+  for (const r of rows) {
+    const ai = Number(r.brier_ai);
+    const mkt = Number(r.brier_market);
+    if (!Number.isFinite(ai) || !Number.isFinite(mkt)) continue;
+    const fc = Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts;
+    const version = String((fc as Record<string, unknown> | null)?.prompt_version ?? "unknown");
+    const model = String((fc as Record<string, unknown> | null)?.model ?? "unknown");
+    const key = `${version}|${model}`;
+    const g = groups.get(key) ?? { version, model, last: null, rows: [] };
+    g.rows.push({ brier_ai: ai, brier_market: mkt });
+    const at = r.created_at ? String(r.created_at) : null;
+    if (at && (!g.last || at > g.last)) g.last = at;
+    groups.set(key, g);
+  }
+  return [...groups.values()]
+    .map((g) => ({ prompt_version: g.version, model: g.model, last_at: g.last, bucket: calcBucket(g.rows) }))
+    .sort((a, b) => (b.last_at ?? "").localeCompare(a.last_at ?? ""));
+}
+
 function shortMarketLabel(symbolOrMarket: string): string {
   if (symbolOrMarket.startsWith("0x") && symbolOrMarket.length > 14) {
     return `${symbolOrMarket.slice(0, 6)}…${symbolOrMarket.slice(-4)}`;

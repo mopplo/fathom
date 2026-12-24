@@ -9,6 +9,13 @@ function pct(v: number | null | undefined, digits = 1): string {
   return `${p > 0 ? "+" : ""}${p.toFixed(digits)}%`;
 }
 
+function armLabel(version: string): string {
+  if (version.endsWith("-blind")) return "LLM · blind";
+  if (version.startsWith("qv")) return "vol model";
+  if (version === "unknown") return "untagged";
+  return "LLM · sees price";
+}
+
 export function AiEvidenceGrid({
   overview,
   chain,
@@ -60,6 +67,43 @@ export function AiEvidenceGrid({
             <strong class={shrinkPct === 0 ? "warn" : "ok"}>{shrinkPct}%</strong>
           </div>
         </div>
+
+        {(pred?.arms ?? []).length > 1 ? (
+          <table class="desk-table" style={{ marginTop: "0.5rem" }}>
+            <thead>
+              <tr>
+                <th>arm</th>
+                <th class="num">n</th>
+                <th class="num">skill (95% CI)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(pred?.arms ?? []).map((arm) => (
+                <tr key={`${arm.prompt_version}|${arm.model}`}>
+                  <td title={`${arm.prompt_version} · ${arm.model}`}>
+                    {armLabel(arm.prompt_version)}
+                    {arm.active ? " *" : ""}
+                  </td>
+                  <td class="num">{arm.n}</td>
+                  <td class={`num ${(arm.skill_ci_low ?? -1) > 0 ? "ok" : "muted"}`}>
+                    {arm.skill == null
+                      ? "—"
+                      : `${(arm.skill * 100).toFixed(1)}%` +
+                        (arm.skill_ci_low != null && arm.skill_ci_high != null
+                          ? ` [${(arm.skill_ci_low * 100).toFixed(1)}, ${(arm.skill_ci_high * 100).toFixed(1)}]`
+                          : "")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+        {(pred?.arms ?? []).length > 1 ? (
+          <div class="meta" style={{ marginTop: "0.25rem" }}>
+            * drives trading · blind arm never sees the market price: if it does no worse than the
+            informed arm, the model is anchoring, not adding information
+          </div>
+        ) : null}
 
         {(pred?.top_positive ?? []).length === 0 ? (
           <div class="gate-note">
