@@ -1,6 +1,7 @@
 import { EmptyState } from "../EmptyState";
 import { PredInspector } from "../inspectors/PredInspector";
 import { fmtNum, fmtSigned } from "../../lib/edge";
+import { sourceLabel } from "../../lib/verdict";
 import {
   displayDelta,
   displayEdge,
@@ -69,7 +70,7 @@ export function PredView({
               <span class="num">PX</span>
             </div>
             {execOrders.length === 0 ? (
-              <EmptyState title="NO_EXEC" reason={overview.value?.empty_reasons.PRED} />
+              <EmptyState title="No PRED orders yet" reason={overview.value?.empty_reasons.PRED} />
             ) : (
               execOrders.map((order) => (
                 <div key={String(order.id)} class="row">
@@ -91,11 +92,13 @@ export function PredView({
             )}
           </>
         ) : filteredItems.value.length === 0 ? (
-          <EmptyState title="NO_SIGNAL" reason={overview.value?.empty_reasons.PRED} />
+          <EmptyState title="No markets match" reason={overview.value?.empty_reasons.PRED} />
         ) : (
           <>
-            <div class="tape-head">
+            <div class="tape-head pred-cols">
               <span>QUESTION</span>
+              <span>CATEGORY</span>
+              <span>SOURCE</span>
               <button
                 type="button"
                 class={predSort === "m" ? "active" : ""}
@@ -131,12 +134,16 @@ export function PredView({
               return (
                 <div
                   key={item.market_id}
-                  class={`row ${selectedItem.value?.market_id === item.market_id ? "active" : ""} ${flashClass}`}
+                  class={`row pred-cols ${selectedItem.value?.market_id === item.market_id ? "active" : ""} ${flashClass}`}
                   onClick={() => {
                     selectedId.value = item.market_id;
                   }}
                 >
                   <span class="q">{item.question}</span>
+                  <span class="muted cell-clip">{item.tag || "—"}</span>
+                  <span class="muted cell-clip" title={item.forecast?.prompt_version ?? ""}>
+                    {item.forecast ? sourceLabel(item.forecast.prompt_version, true) : "—"}
+                  </span>
                   <span class="num">{fmtNum(mid)}</span>
                   <span class={`num ${delta != null && delta >= 0 ? "ok" : delta != null ? "bad" : ""}`}>
                     {fmtSigned(delta)}

@@ -98,7 +98,9 @@ app.get("/api/board", async (c) => {
         .limit(80),
       db
         .from("forecasts")
-        .select("id,candidate_id,venue,market_id,p,m,rationale,counterargument,confidence,created_at")
+        .select(
+          "id,candidate_id,venue,market_id,p,m,rationale,counterargument,confidence,prompt_version,created_at",
+        )
         .order("created_at", { ascending: false })
         .limit(200),
       db
@@ -158,6 +160,7 @@ app.get("/api/board", async (c) => {
             rationale: forecast.rationale,
             counterargument: forecast.counterargument,
             confidence: forecast.confidence,
+            prompt_version: forecast.prompt_version ?? null,
             created_at: forecast.created_at,
           }
         : null,

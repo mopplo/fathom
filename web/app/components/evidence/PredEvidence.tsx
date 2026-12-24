@@ -1,6 +1,6 @@
 import type { EvidenceResponse, OverviewResponse } from "../../api";
 import { fmtNum, fmtSigned } from "../../lib/edge";
-import { predVerdict, skillStatusLabel } from "../../lib/verdict";
+import { predVerdict, skillStatusLabel, sourceLabel } from "../../lib/verdict";
 import { openMarket, selectedId } from "../../store";
 import { ReliabilityChart } from "../charts/ReliabilityChart";
 import { SkillChart } from "../charts/SkillChart";
@@ -15,13 +15,6 @@ function pct(v: number | null | undefined, digits = 1): string {
 function range(lo: number | null | undefined, hi: number | null | undefined): string | null {
   if (lo == null || hi == null) return null;
   return `${pct(lo)} to ${pct(hi)}`;
-}
-
-function armLabel(version: string): string {
-  if (version.endsWith("-blind")) return "LLM, blind to price";
-  if (version.startsWith("qv")) return "Volatility model";
-  if (version === "unknown") return "Untagged";
-  return "LLM, sees price";
 }
 
 function NeedMore({ n }: { n: number }) {
@@ -177,7 +170,7 @@ export function PredEvidence({
                     return (
                       <tr key={`${arm.prompt_version}|${arm.model}`}>
                         <td title={`${arm.prompt_version} · ${arm.model}`}>
-                          {armLabel(arm.prompt_version)}
+                          {sourceLabel(arm.prompt_version)}
                           {arm.active ? <span class="muted"> · trading</span> : null}
                         </td>
                         <td class="num">{arm.n}</td>

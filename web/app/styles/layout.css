@@ -121,7 +121,6 @@
 @media (max-width: 1024px) {
   .board { height: auto; min-height: 100vh; }
   .page { overflow: visible; }
-  .overview { grid-template-columns: 1fr; }
   .main { grid-template-columns: 1fr; }
 }
 @media (max-width: 960px) {

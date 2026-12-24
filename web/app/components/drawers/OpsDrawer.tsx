@@ -1,9 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type Heartbeat } from "../api";
-import { fmtNum } from "../lib/edge";
-import { fmtAgeMin, systemVerdict } from "../lib/verdict";
-import { execState, loadError, overview, status } from "../store";
-import { ExecPanel } from "./ExecPanel";
+import { api, type Heartbeat } from "../../api";
+import { fmtNum } from "../../lib/edge";
+import { fmtAgeMin, systemVerdict } from "../../lib/verdict";
+import { execState, loadError, overview, status } from "../../store";
+import { ExecPanel } from "../ExecPanel";
 
 const JOB_LABELS: Record<string, string> = {
   scan: "scan · Polymarket + LLM",

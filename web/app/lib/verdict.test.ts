@@ -6,6 +6,7 @@ import {
   orderReason,
   predVerdict,
   skillStatusLabel,
+  sourceLabel,
   strategyStage,
   systemVerdict,
 } from "./verdict.ts";
@@ -153,6 +154,15 @@ describe("systemVerdict", () => {
   });
 });
 
+describe("sourceLabel", () => {
+  it("names the pricing source from the prompt version", () => {
+    assert.equal(sourceLabel("v0.1.0"), "LLM, sees price");
+    assert.equal(sourceLabel("v0.1.0-blind", true), "LLM blind");
+    assert.equal(sourceLabel("qv1"), "Volatility model");
+    assert.equal(sourceLabel(null, true), "—");
+  });
+});
+
 describe("skillStatusLabel", () => {
   it("maps gate status to a short label, small samples first", () => {
     assert.equal(skillStatusLabel("blocked_negative_skill", 4).text, "Too few");
@@ -173,6 +183,13 @@ describe("orderReason", () => {
   it("trend orders fall back to the side", () => {
     assert.equal(orderReason({ side: "buy", signal_json: { bar_count: 50 } }), "Trend signal: go long");
     assert.equal(orderReason({ side: "sell" }), "Trend signal: exit to cash");
+  });
+
+  it("PRED orders without a stored forecast never read as trend signals", () => {
+    assert.equal(
+      orderReason({ side: "buy", strategy: "pred_edge_paper", lane: "PRED" }),
+      "No forecast stored with this order",
+    );
   });
 });
 

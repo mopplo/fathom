@@ -81,7 +81,7 @@ Fathom's board is an Operate surface: a dense institutional terminal. The mark i
 
 - Full viewport: top bar, main, status. Nothing else stacks above the content.
 - Top bar: brand, four pages (Today, Markets, Evidence, Ledger), market search, health light, execution mode. The health light names the worst job and opens the ops drawer (pipeline, funnel, LLM spend, exec controls).
-- Pages are organized by job, not by market. Today answers "anything need me?" with three plain-English verdict lines, the strategy stage table, positions and fills. Markets holds the PRED / CRYPTO / CHAIN watchlist, tape and inspector as sub-tabs. Evidence holds calibration and backtest proof. Ledger holds money and orders.
+- Pages are organized by job, not by market. Today answers "anything need me?" with three plain-English verdict lines, the strategy stage table, positions and fills. Markets holds the PRED / CRYPTO / CHAIN watchlist, tape and inspector as sub-tabs; PRED rows name the category and who priced them (LLM, blind LLM, volatility model). Evidence holds proof per lane: PRED reliability curve, weekly skill with its 95% band, skill by category and pricing source, and the large-disagreement subset; CRYPTO backtests vs buy-and-hold; CHAIN forward returns. Ledger holds money: equity and per-strategy PnL, open positions, the order blotter (click a row for its quote snapshot) and the journal.
 - Every headline number sits next to a sentence that says what it means.
 - Sticky tape headers. Columns sort in place.
 

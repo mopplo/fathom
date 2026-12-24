@@ -21,6 +21,7 @@ export type BoardItem = {
     rationale: string;
     counterargument: string;
     confidence: number;
+    prompt_version?: string | null;
     created_at: string;
   } | null;
   decision: {
@@ -93,7 +94,11 @@ export type EquityPoint = {
   unrealized: number;
 };
 export type EquityResponse = { points: EquityPoint[]; error?: string };
-export type OrdersResponse = { orders: Array<Record<string, unknown>>; error?: string };
+export type OrdersResponse = {
+  orders: Array<Record<string, unknown>>;
+  total?: number | null;
+  error?: string;
+};
 export type BacktestRun = {
   id: number;
   strategy: string;

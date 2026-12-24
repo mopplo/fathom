@@ -86,6 +86,43 @@ export function setFillToken(token: string) {
   localStorage.setItem("fathom_token", token);
 }
 
+export type FillDraft = {
+  venue: string;
+  market_id: string;
+  side: string;
+  price: string;
+  qty: string;
+  fee_usd: string;
+  decision_id: string;
+  forecast_id: string;
+};
+
+export const fillDraft = signal<FillDraft>({
+  venue: "polymarket",
+  market_id: "",
+  side: "yes",
+  price: "",
+  qty: "",
+  fee_usd: "0",
+  decision_id: "",
+  forecast_id: "",
+});
+
+/** Open the fill drawer, prefilled from the selected PRED market when there is one. */
+export function openFill() {
+  const it = selectedItem.value;
+  if (it) {
+    fillDraft.value = {
+      ...fillDraft.value,
+      market_id: it.market_id,
+      decision_id: it.decision ? String(it.decision.id) : "",
+      forecast_id: it.forecast ? String(it.forecast.id) : "",
+      price: String(displayMid(it) ?? ""),
+    };
+  }
+  drawer.value = "fill";
+}
+
 export function bumpQuote(
   map: typeof predQuotes,
   key: string,

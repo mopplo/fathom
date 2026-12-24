@@ -49,6 +49,15 @@ export function predVerdict(pred: PredVerdictInput | null | undefined, minSample
   }
 }
 
+/** Who priced a forecast, from its prompt version: an LLM (with or without the price) or a model. */
+export function sourceLabel(version: string | null | undefined, short = false): string {
+  const v = String(version ?? "");
+  if (!v || v === "unknown") return short ? "—" : "Untagged";
+  if (v.endsWith("-blind")) return short ? "LLM blind" : "LLM, blind to price";
+  if (v.startsWith("qv")) return short ? "model" : "Volatility model";
+  return short ? "LLM" : "LLM, sees price";
+}
+
 /** Short label for a calibration bucket's gate status (category or pricing source). */
 export function skillStatusLabel(status: string, n: number, minN = 10): Verdict {
   if (n < minN || status === "cold_start") return { tone: "muted", text: "Too few" };
@@ -153,6 +162,10 @@ export function orderReason(order: Record<string, unknown>): string {
   if (Number.isFinite(p) && Number.isFinite(m)) {
     const edge = p - m;
     return `AI ${p.toFixed(2)} vs market ${m.toFixed(2)} · edge ${edge >= 0 ? "+" : ""}${edge.toFixed(2)}`;
+  }
+  const strategy = String(order.strategy ?? "");
+  if (order.lane === "PRED" || strategy.startsWith("pred") || strategy.startsWith("polymarket")) {
+    return "No forecast stored with this order";
   }
   const side = String(order.side ?? "");
   if (side === "buy") return "Trend signal: go long";
