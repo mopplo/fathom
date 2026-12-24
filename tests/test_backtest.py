@@ -1,3 +1,4 @@
+import dataclasses
 from datetime import UTC, datetime, timedelta
 
 from fathom.backtest.report import probability_scores
@@ -155,4 +156,94 @@ def test_backtest_cli_supports_crypto_tsmom_daily(monkeypatch):
     assert saved_runs[0]["report"]["pnl"] > 0
     assert "benchmark_pnl" in saved_runs[0]["report"]
     assert "excess_pnl" in saved_runs[0]["report"]
+
+
+def _patch_cli(monkeypatch, rows_by_key: dict, saved_runs: list[dict], loads: list[tuple]):
+    from fathom.backtest import cli
+
+    class FakeCtx:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def commit(self):
+            pass
+
+    def load(_conn, *, instrument, interval, start, end):
+        loads.append((instrument, interval))
+        return rows_by_key.get((instrument, interval), [])
+
+    monkeypatch.setattr(cli, "connection", lambda _s: FakeCtx())
+    monkeypatch.setattr(cli.repos, "load_kline_history", load)
+    monkeypatch.setattr(
+        cli.repos,
+        "insert_backtest_run",
+        lambda _c, **kw: saved_runs.append(kw) or 1,
+    )
+    return cli
+
+
+def _hourly_rows(closes: list[float], start: datetime) -> list[dict]:
+    return [
+        {
+            "open_time": start + timedelta(hours=i),
+            "close_time": start + timedelta(hours=i + 1),
+            "close": close,
+        }
+        for i, close in enumerate(closes)
+    ]
+
+
+def test_backtest_cli_runs_all_symbols_with_one_sleeve_each(monkeypatch):
+    import pytest
+
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    flat = [100.0] * 80
+    rows = {
+        ("BTCUSDT", "1h"): _hourly_rows(flat[:-1] + [200.0], start),
+        ("ETHUSDT", "1h"): _hourly_rows(flat, start),
+    }
+    saved: list[dict] = []
+    loads: list[tuple] = []
+    cli = _patch_cli(monkeypatch, rows, saved, loads)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(
+            [
+                "--strategy",
+                "cex_ma",
+                "--symbol",
+                "BTCUSDT,ETHUSDT",
+                "--from",
+                "2024-01-01T01:00:00",
+                "--to",
+                "2024-01-04T08:00:00",
+            ]
+        )
+    assert exc.value.code == 0
+    assert sorted(loads) == [("BTCUSDT", "1h"), ("ETHUSDT", "1h")]
+    assert len(saved) == 1
+    run = saved[0]
+    assert run["strategy"] == "cex_ma_paper"
+    assert run["params"]["symbols"] == ["BTCUSDT", "ETHUSDT"]
+    assert run["params"]["interval"] == "1h"
+    sleeve = run["params"]["sleeve_usd"]
+    assert run["params"]["bankroll_usd"] == pytest.approx(sleeve * 2)
+    fee = cli.get_settings().paper_fee_rate
+    # BTC doubles, ETH is flat: 2*sleeve + sleeve after entry fees, minus 2*sleeve bankroll.
+    assert run["report"]["benchmark_pnl"] == pytest.approx(3 * sleeve * (1 - fee) - 2 * sleeve)
+
+
+def test_backtest_cli_reads_tsmom_lookback_from_config(monkeypatch):
+    from fathom.backtest import cli
+    from fathom.strategy.registry import find_spec
+
+    spec = find_spec("crypto_tsmom_daily")
+    assert spec is not None
+    patched = dataclasses.replace(spec, params={**spec.params, "lookback": 30})
+    monkeypatch.setattr(cli, "find_spec", lambda _name: patched)
+    strategy = cli._build_strategy("crypto_tsmom_daily", ["BTCUSDT"], "1d", cli.get_settings())
+    assert strategy.lookback == 30
 

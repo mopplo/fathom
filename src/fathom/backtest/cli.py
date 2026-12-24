@@ -11,6 +11,7 @@ from fathom.db import repos
 from fathom.db.connection import connection
 from fathom.exec.strategies.cex_ma import CexMaStrategy
 from fathom.exec.strategies.tsmom import CryptoTsmomStrategy
+from fathom.portfolio.sizer import SizerConfig
 from fathom.strategy.base import Strategy
 from fathom.strategy.marketdata import Bar
 from fathom.strategy.registry import find_spec, version_for
@@ -26,29 +27,42 @@ def _parse_dt(value: str) -> datetime:
     return parsed
 
 
-def _build_strategy(name: str, symbol: str, interval: str, settings: Settings) -> Strategy:
+def _default_interval(name: str) -> str:
+    if name in {"crypto_tsmom_daily", "tsmom"}:
+        return "1d"
+    spec = find_spec(name)
+    return str((spec.params if spec else {}).get("interval") or "1h")
+
+
+def _build_strategy(
+    name: str, symbols: list[str], interval: str, settings: Settings
+) -> Strategy:
     spec = find_spec(name)
     params = spec.params if spec else {}
     if name in {"cex_ma", "cex_ma_paper"}:
         return CexMaStrategy(
-            [symbol],
+            symbols,
             fast=int(params.get("fast") or settings.paper_ma_fast),
             slow=int(params.get("slow") or settings.paper_ma_slow),
             interval=interval,
         )
-    lookback = int(params.get("lookback_days") or 20)
+    lookback = int(params.get("lookback") or 20)
     vol_window = int(params.get("vol_window") or lookback)
-    return CryptoTsmomStrategy([symbol], lookback=lookback, vol_window=vol_window)
+    return CryptoTsmomStrategy(symbols, lookback=lookback, vol_window=vol_window)
 
 
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(prog="fathom-backtest")
     parser.add_argument("--strategy", default="cex_ma")
-    parser.add_argument("--symbol", default="BTCUSDT")
+    parser.add_argument(
+        "--symbol",
+        default=None,
+        help="Comma-separated symbols (default: PAPER_SYMBOLS, the same list exec trades)",
+    )
     parser.add_argument("--from", dest="start", required=True)
     parser.add_argument("--to", dest="end", required=True)
-    parser.add_argument("--interval", default="1d")
+    parser.add_argument("--interval", default=None, help="Default: the strategy's own interval")
     args = parser.parse_args(argv)
     if args.strategy not in SUPPORTED:
         logging.error(
@@ -58,47 +72,58 @@ def main(argv: list[str] | None = None) -> None:
         )
         sys.exit(2)
 
-    if args.strategy in {"crypto_tsmom_daily", "tsmom"} and args.interval != "1d":
-        logging.error("crypto_tsmom_daily requires --interval 1d; got %s", args.interval)
+    interval = args.interval or _default_interval(args.strategy)
+    if args.strategy in {"crypto_tsmom_daily", "tsmom"} and interval != "1d":
+        logging.error("crypto_tsmom_daily requires --interval 1d; got %s", interval)
         sys.exit(2)
 
     settings = get_settings()
+    symbols = (
+        [s.strip().upper() for s in args.symbol.split(",") if s.strip()]
+        if args.symbol
+        else list(settings.paper_symbol_list)
+    )
     start = _parse_dt(args.start)
     end = _parse_dt(args.end)
     with connection(settings) as conn:
-        rows = repos.load_kline_history(
-            conn, instrument=args.symbol, interval=args.interval, start=start, end=end
-        )
-        if not rows:
-            logging.error(
-                "no kline_history rows for %s %s (apply the history migration and load bars first)",
-                args.symbol,
-                args.interval,
+        bars: dict[tuple[str, str], list[Bar]] = {}
+        for symbol in symbols:
+            rows = repos.load_kline_history(
+                conn, instrument=symbol, interval=interval, start=start, end=end
             )
-            sys.exit(2)
-        bars = [
-            Bar(
-                open_time=row["open_time"],
-                close_time=row["close_time"],
-                close=float(row["close"]),
-            )
-            for row in rows
-        ]
-        strategy = _build_strategy(args.strategy, args.symbol, args.interval, settings)
+            if not rows:
+                logging.error(
+                    "no kline_history rows for %s %s (run fathom-history --backfill-days N)",
+                    symbol,
+                    interval,
+                )
+                sys.exit(2)
+            bars[(symbol, interval)] = [
+                Bar(
+                    open_time=row["open_time"],
+                    close_time=row["close_time"],
+                    close=float(row["close"]),
+                )
+                for row in rows
+            ]
+        strategy = _build_strategy(args.strategy, symbols, interval, settings)
         spec = find_spec(strategy.name)
-        bankroll = (
+        sleeve = (
             spec.sleeve_usd if (spec and spec.sleeve_usd > 0) else settings.paper_notional_usd
         )
-        step = timedelta(days=1) if args.interval == "1d" else timedelta(hours=1)
+        # Exec sizes every symbol against the full sleeve, so the bankroll is one sleeve each.
+        bankroll = sleeve * len(symbols)
+        step = timedelta(days=1) if interval == "1d" else timedelta(hours=1)
         result = run_backtest(
             strategy,
-            ReplayMarketData(bars={(args.symbol, args.interval): bars}),
+            ReplayMarketData(bars=bars),
             start=start,
             end=end,
             step=step,
-            symbols=[args.symbol],
-            interval=args.interval,
+            symbols=symbols,
+            interval=interval,
             bankroll_usd=bankroll,
+            sizer=SizerConfig(sleeve_usd=sleeve, bankroll_usd=bankroll),
             fee_rate=settings.paper_fee_rate,
             slippage_bps=settings.paper_slippage_bps,
         )
@@ -109,7 +134,12 @@ def main(argv: list[str] | None = None) -> None:
             strategy_version=version_for(strategy.name) or strategy.version,
             started_at=start,
             finished_at=end,
-            params={"symbol": args.symbol, "interval": args.interval},
+            params={
+                "symbols": symbols,
+                "interval": interval,
+                "sleeve_usd": sleeve,
+                "bankroll_usd": bankroll,
+            },
             report=report,
         )
         conn.commit()

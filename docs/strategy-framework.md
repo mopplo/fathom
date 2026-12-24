@@ -66,7 +66,7 @@ flowchart TD
 
 - **`runner.py`**：`run_backtest` 按固定步长推进时钟，复用上面的 Sizer、风控、成交模拟和持仓推算。
 - **`report.py`**：扣成本后的盈亏、Sharpe、最大回撤、胜率、换手率；预测市场传入结算结果时，额外计算 Brier 分数和 log loss。
-- **`cli.py`**：`fathom-backtest` 从 `kline_history` 读数据，结果写入 `backtest_runs`。目前只支持 `cex_ma`。
+- **`cli.py`**：`fathom-backtest` 从 `kline_history` 读数据，结果写入 `backtest_runs`。支持 `cex_ma` 和 `crypto_tsmom_daily`；默认回测 `PAPER_SYMBOLS` 全部币种、用策略自己的 K 线周期，每个币一份 sleeve，与执行器一致。
 - 验收用例：`cex_ma` 的回测结果和逐笔手算一致。
 
 ### 2.6 行情采集（`src/fathom/history/`）
@@ -145,7 +145,7 @@ fathom-exec --mode paper --strategies crypto_tsmom_daily
 |--|--|
 | `fathom-exec --mode paper --strategies cex_ma,pred_edge [--loop]` | 执行策略；`--loop` 按运行周期调度 |
 | `fathom-history [--backfill-days N]` | 采集 K 线和 Polymarket 盘口 |
-| `fathom-backtest --strategy cex_ma --symbol BTCUSDT --interval 1d --from ... --to ...` | 回测并写入 `backtest_runs` |
+| `fathom-backtest --strategy cex_ma --from ... --to ... [--symbol BTCUSDT,ETHUSDT] [--interval 1h]` | 回测并写入 `backtest_runs` |
 | `fathom-rebuild-positions` | 从成交重建持仓缓存 |
 | `fathom-scan`、`fathom-settle`、`fathom-chain-scan` | 原有任务，未改名 |
 
@@ -186,7 +186,6 @@ GitHub 只从默认分支 `main` 运行定时任务，`dev` 合并进 `main` 后
 
 **已知限制**
 
-- `fathom-backtest` 只支持 `cex_ma`，`crypto_tsmom_daily` 还没接入。
 - 盘口历史无法回补，PRED 和结构套利的回放要等积累几天数据。
 - 所有策略都还没有回测报告，实盘放行会返回 `no_evaluation_report`。这是预期行为。
 - `crypto_funding_carry` 没有接资金费率数据源，现在不会产生观点。
