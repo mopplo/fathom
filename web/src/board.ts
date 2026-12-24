@@ -1,3 +1,5 @@
+import { skillCi } from "./stats.ts";
+
 export type Lane = "PRED" | "CRYPTO" | "CHAIN";
 
 export function parseClobTokenIds(raw: unknown): string[] {
@@ -141,8 +143,10 @@ export type CalibrationBucket = {
   brier_ai: number | null;
   brier_market: number | null;
   skill: number | null;
+  skill_ci_low: number | null;
+  skill_ci_high: number | null;
   shrinkage_w: number;
-  status: "cold_start" | "blocked_negative_skill" | "calibrated";
+  status: "cold_start" | "blocked_negative_skill" | "blocked_uncertain" | "calibrated";
 };
 
 export type PredCalibrationSummary = CalibrationBucket & {
@@ -157,10 +161,18 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
       brier_ai: null,
       brier_market: null,
       skill: null,
+      skill_ci_low: null,
+      skill_ci_high: null,
       shrinkage_w: 1.0,
       status: "cold_start",
     };
   }
+  const ci = skillCi(
+    rows.map((r) => r.brier_ai),
+    rows.map((r) => r.brier_market),
+  );
+  const ciLow = ci ? ci[0] : null;
+  const ciHigh = ci ? ci[1] : null;
   const brierAi = rows.reduce((s, r) => s + r.brier_ai, 0) / n;
   const brierMkt = rows.reduce((s, r) => s + r.brier_market, 0) / n;
   const skill = brierMkt > 1e-9 ? 1.0 - brierAi / brierMkt : 0.0;
@@ -170,6 +182,8 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
       brier_ai: brierAi,
       brier_market: brierMkt,
       skill,
+      skill_ci_low: ciLow,
+      skill_ci_high: ciHigh,
       shrinkage_w: 1.0,
       status: "cold_start",
     };
@@ -180,8 +194,22 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
       brier_ai: brierAi,
       brier_market: brierMkt,
       skill,
+      skill_ci_low: ciLow,
+      skill_ci_high: ciHigh,
       shrinkage_w: 0.0,
       status: "blocked_negative_skill",
+    };
+  }
+  if (ciLow == null || ciLow <= 0) {
+    return {
+      n,
+      brier_ai: brierAi,
+      brier_market: brierMkt,
+      skill,
+      skill_ci_low: ciLow,
+      skill_ci_high: ciHigh,
+      shrinkage_w: 0.0,
+      status: "blocked_uncertain",
     };
   }
   const sampleConf = n / (n + 30.0);
@@ -191,6 +219,8 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
     brier_ai: brierAi,
     brier_market: brierMkt,
     skill,
+    skill_ci_low: ciLow,
+    skill_ci_high: ciHigh,
     shrinkage_w: Math.max(0, Math.min(1, skillScale * sampleConf)),
     status: "calibrated",
   };
@@ -476,6 +506,15 @@ export function buildDeskAlerts({
       lane: "PRED",
       title: `PRED calibration gate active · shrinkage weight 0%`,
       detail: `AI Brier ${predCalibration.brier_ai?.toFixed(3)} trails market ${predCalibration.brier_market?.toFixed(3)} (n=${predCalibration.n}). Orders paused automatically while scan keeps collecting forecasts.`,
+    });
+  } else if (predCalibration.status === "blocked_uncertain") {
+    const lo = predCalibration.skill_ci_low;
+    alerts.push({
+      id: "pred:calibration_gate",
+      level: "warn",
+      lane: "PRED",
+      title: `PRED calibration gate active · edge not statistically clear`,
+      detail: `AI skill is positive but its 95% interval reaches ${lo == null ? "below zero" : `${(lo * 100).toFixed(1)}%`} (n=${predCalibration.n}). Orders stay paused until the interval clears zero.`,
     });
   }
 

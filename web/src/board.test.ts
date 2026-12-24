@@ -116,6 +116,23 @@ describe("board helpers", () => {
     assert.ok(Math.abs(good.shrinkage_w - 0.5) < 1e-6);
   });
 
+  it("blocks a positive but statistically indistinguishable skill and reports the interval", () => {
+    const market = Array.from({ length: 30 }, (_, i) => 0.15 + (i % 10) * 0.01);
+    // AI is better on average by a hair, but pair by pair it is noise.
+    const ai = market.map((m, i) => m + (i % 2 ? 0.12 : -0.12) * ((i % 7) / 7) - 0.004);
+    const rows = market.map((m, i) => ({ brier_ai: ai[i], brier_market: m }));
+    const cal = computePredCalibration(rows);
+    assert.ok((cal.skill ?? 0) > 0);
+    assert.ok(cal.skill_ci_low != null && cal.skill_ci_low <= 0);
+    assert.equal(cal.status, "blocked_uncertain");
+    assert.equal(cal.shrinkage_w, 0);
+
+    const clear = computePredCalibration(
+      Array.from({ length: 30 }, () => ({ brier_ai: 0.16, brier_market: 0.2 })),
+    );
+    assert.ok(Math.abs((clear.skill_ci_low ?? 0) - 0.2) < 1e-9);
+  });
+
   it("collapses consecutive duplicate rejected orders and resolves market question", () => {
     const marketQuestions = new Map([["0xabc123456789", "Will BTC hit $150k in 2026?"]]);
     const raw = [

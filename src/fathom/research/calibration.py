@@ -4,7 +4,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
-CalibrationStatus = Literal["cold_start", "blocked_negative_skill", "calibrated"]
+from fathom.research.stats import skill_ci
+
+CalibrationStatus = Literal[
+    "cold_start", "blocked_negative_skill", "blocked_uncertain", "calibrated"
+]
 
 
 @dataclass(frozen=True)
@@ -15,6 +19,8 @@ class CalibrationSummary:
     skill: float | None
     weight: float
     status: CalibrationStatus
+    skill_ci_low: float | None = None
+    skill_ci_high: float | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,8 @@ def summarize_calibration(
     accumulate initial positions while `scan` gathers settled outcomes.
     Once `n >= min_samples`, if `mean_brier_ai >= mean_brier_market` (`skill <= 0`),
     weight collapses to 0.0 (`blocked_negative_skill`), preventing uncalibrated edge trades.
+    A positive point estimate is not enough: the 95% paired-bootstrap interval of the skill
+    must also sit above zero, otherwise the weight is 0.0 (`blocked_uncertain`).
     """
     valid: list[tuple[float, float]] = []
     for r in rows:
@@ -61,6 +69,8 @@ def summarize_calibration(
         valid.append((float(ba), float(bm)))
 
     n = len(valid)
+    ci = skill_ci([x for x, _ in valid], [y for _, y in valid])
+    ci_low, ci_high = ci if ci else (None, None)
     if n == 0:
         return CalibrationSummary(
             n=0,
@@ -83,6 +93,8 @@ def summarize_calibration(
             skill=skill,
             weight=1.0,
             status="cold_start",
+            skill_ci_low=ci_low,
+            skill_ci_high=ci_high,
         )
 
     if skill <= 0.0:
@@ -93,6 +105,20 @@ def summarize_calibration(
             skill=skill,
             weight=0.0,
             status="blocked_negative_skill",
+            skill_ci_low=ci_low,
+            skill_ci_high=ci_high,
+        )
+
+    if ci_low is None or ci_low <= 0.0:
+        return CalibrationSummary(
+            n=n,
+            mean_brier_ai=mean_ai,
+            mean_brier_market=mean_mkt,
+            skill=skill,
+            weight=0.0,
+            status="blocked_uncertain",
+            skill_ci_low=ci_low,
+            skill_ci_high=ci_high,
         )
 
     skill_factor = min(1.0, skill / max(1e-6, skill_ref))
@@ -105,6 +131,8 @@ def summarize_calibration(
         skill=skill,
         weight=weight,
         status="calibrated",
+        skill_ci_low=ci_low,
+        skill_ci_high=ci_high,
     )
 
 

@@ -22,6 +22,10 @@ export function AiEvidenceGrid({
   const liveSignals = (chain?.signals ?? []).slice(0, 2);
   const predSkillPct = pred?.skill != null ? pred.skill * 100 : null;
   const shrinkPct = pred ? Math.round(pred.shrinkage_w * 100) : 100;
+  const skillCi =
+    pred?.skill_ci_low != null && pred?.skill_ci_high != null
+      ? `95% CI ${(pred.skill_ci_low * 100).toFixed(1)}% to ${(pred.skill_ci_high * 100).toFixed(1)}%`
+      : null;
 
   return (
     <>
@@ -49,6 +53,7 @@ export function AiEvidenceGrid({
             <strong class={(predSkillPct ?? 0) > 0 ? "ok" : "bad"}>
               {predSkillPct == null ? "—" : `${predSkillPct >= 0 ? "+" : ""}${predSkillPct.toFixed(1)}%`}
             </strong>
+            {skillCi ? <span class="muted cell-sub">{skillCi}</span> : null}
           </div>
           <div>
             <span class="muted">SHRINK WEIGHT</span>
@@ -60,7 +65,9 @@ export function AiEvidenceGrid({
           <div class="gate-note">
             {pred?.status === "blocked_negative_skill"
               ? "Gate active: AI Brier exceeds market consensus. Shrinkage weight is 0% (no new orders); scan continues recording forecasts."
-              : "0 candidates exceed 1.5% round-trip cost after shrinkage."}
+              : pred?.status === "blocked_uncertain"
+                ? "Gate active: AI looks better than the market, but the 95% interval still includes zero. No new orders until it clears."
+                : "0 candidates exceed 1.5% round-trip cost after shrinkage."}
           </div>
         ) : (
           <ul class="ov-list compact">
