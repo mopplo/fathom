@@ -4,7 +4,9 @@ import { supabase } from "./db";
 import {
   backtestEdgeOk,
   buildDeskAlerts,
+  buildEvidence,
   collapseRecentOrders,
+  evidenceRows,
   computePredCalibration,
   groupCalibrationByVersion,
   enrichOpenPositions,
@@ -1134,6 +1136,26 @@ app.get("/api/calibration", async (c) => {
       ai_beats_market: avgAiD != null && avgMD != null ? avgAiD < avgMD : null,
     },
     rows,
+  });
+});
+
+app.get("/api/evidence", async (c) => {
+  const db = supabase(c.env);
+  const { data, error } = await db
+    .from("outcomes")
+    .select("market_id,outcome,brier_ai,brier_market,created_at,forecasts(p,m,prompt_version,model)")
+    .order("created_at", { ascending: true });
+  const raw = data ?? [];
+  // Same arm as the headline PRED verdict: the active prompt version, newest model.
+  const active = groupCalibrationByVersion(raw).find(
+    (g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION,
+  );
+  const arm = active ? { prompt_version: active.prompt_version, model: active.model } : null;
+  return c.json({
+    ...buildEvidence(evidenceRows(raw, arm)),
+    prompt_version: arm?.prompt_version ?? null,
+    model: arm?.model ?? null,
+    ...(error ? { error: error.message } : {}),
   });
 });
 

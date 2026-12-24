@@ -203,7 +203,9 @@ export function TodayPage() {
               </button>
             ) : null}
           </div>
-          {positions.length === 0 ? (
+          {!ov ? (
+            <EmptyState title="Loading…" />
+          ) : positions.length === 0 ? (
             <EmptyState title="No open positions" reason="Capital stays in cash until a strategy fires" />
           ) : (
             <table class="desk-table">
@@ -256,7 +258,9 @@ export function TodayPage() {
               All orders
             </button>
           </div>
-          {fills.length === 0 ? (
+          {!ov ? (
+            <EmptyState title="Loading…" />
+          ) : fills.length === 0 ? (
             <EmptyState title="No recent fills" reason="Rejected and pending orders are in the Ledger" />
           ) : (
             <ul class="ov-list compact">

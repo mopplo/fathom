@@ -316,6 +316,40 @@ export type ChainResponse = {
   error?: string;
 };
 
+export type ReliabilityBucket = {
+  lo: number;
+  hi: number;
+  n: number;
+  mean_p: number | null;
+  hit_rate: number | null;
+};
+
+export type SkillPoint = {
+  week: string;
+  n: number;
+  skill: number;
+  ci_low: number | null;
+  ci_high: number | null;
+};
+
+export type EvidenceResponse = {
+  n: number;
+  prompt_version: string | null;
+  model: string | null;
+  reliability: { ai: ReliabilityBucket[]; market: ReliabilityBucket[] };
+  skill_series: SkillPoint[];
+  divergence: {
+    threshold: number;
+    n: number;
+    brier_ai: number | null;
+    brier_market: number | null;
+    skill: number | null;
+    ci_low: number | null;
+    ci_high: number | null;
+  };
+  error?: string;
+};
+
 async function getJson<T>(path: string): Promise<T> {
   const res = await fetch(path);
   if (!res.ok) throw new Error(`${path} ${res.status}`);
@@ -334,6 +368,7 @@ export const api = {
   backtests: () => getJson<BacktestsResponse>("/api/backtests"),
   overview: () => getJson<OverviewResponse>("/api/overview"),
   chain: () => getJson<ChainResponse>("/api/chain"),
+  evidence: () => getJson<EvidenceResponse>("/api/evidence"),
   journal: () => getJson<{ decisions: unknown[]; trades: unknown[] }>("/api/journal"),
   calibration: () =>
     getJson<{

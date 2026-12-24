@@ -558,6 +558,176 @@ function winRate(items: Array<Record<string, unknown>>, col: string): number | n
   return n ? wins / n : null;
 }
 
+export type EvidenceRow = {
+  market_id: string;
+  p: number;
+  m: number;
+  yes: boolean;
+  brier_ai: number;
+  brier_market: number;
+  created_at: string;
+};
+
+/** Settled forecasts from one prompt version and model, oldest first. */
+export function evidenceRows(
+  raw: Array<Record<string, unknown>>,
+  arm: { prompt_version: string; model: string } | null,
+): EvidenceRow[] {
+  if (!arm) return [];
+  const out: EvidenceRow[] = [];
+  for (const r of raw) {
+    const fc = (Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts) as
+      | Record<string, unknown>
+      | null
+      | undefined;
+    if (!fc || String(fc.prompt_version) !== arm.prompt_version || String(fc.model) !== arm.model) {
+      continue;
+    }
+    const outcome = String(r.outcome ?? "").toLowerCase();
+    const p = Number(fc.p);
+    const m = Number(fc.m);
+    const ai = Number(r.brier_ai);
+    const mkt = Number(r.brier_market);
+    if ((outcome !== "yes" && outcome !== "no") || ![p, m, ai, mkt].every(Number.isFinite)) continue;
+    out.push({
+      market_id: String(r.market_id ?? ""),
+      p,
+      m,
+      yes: outcome === "yes",
+      brier_ai: ai,
+      brier_market: mkt,
+      created_at: String(r.created_at ?? ""),
+    });
+  }
+  return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+export type ReliabilityBucket = {
+  lo: number;
+  hi: number;
+  n: number;
+  mean_p: number | null;
+  hit_rate: number | null;
+};
+
+export function reliabilityBuckets(probs: number[], outcomes: boolean[], bins = 10): ReliabilityBucket[] {
+  const acc = Array.from({ length: bins }, () => ({ n: 0, sumP: 0, hits: 0 }));
+  probs.forEach((p, i) => {
+    const idx = Math.min(bins - 1, Math.max(0, Math.floor(p * bins)));
+    acc[idx].n += 1;
+    acc[idx].sumP += p;
+    if (outcomes[i]) acc[idx].hits += 1;
+  });
+  return acc.map((b, i) => ({
+    lo: i / bins,
+    hi: (i + 1) / bins,
+    n: b.n,
+    mean_p: b.n ? b.sumP / b.n : null,
+    hit_rate: b.n ? b.hits / b.n : null,
+  }));
+}
+
+export type SkillPoint = {
+  week: string;
+  n: number;
+  skill: number;
+  ci_low: number | null;
+  ci_high: number | null;
+};
+
+function weekStart(isoTs: string): string {
+  const d = new Date(isoTs);
+  if (Number.isNaN(d.getTime())) return "";
+  const day = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - day);
+  return d.toISOString().slice(0, 10);
+}
+
+function skillOf(ai: number[], mkt: number[]): number {
+  const a = ai.reduce((s, v) => s + v, 0);
+  const m = mkt.reduce((s, v) => s + v, 0);
+  return m > 1e-12 ? 1 - a / m : 0;
+}
+
+/** Cumulative skill at the end of each settlement week (Monday-based, UTC). */
+export function skillSeries(rows: EvidenceRow[], resamples = 300): SkillPoint[] {
+  const out: SkillPoint[] = [];
+  const ai: number[] = [];
+  const mkt: number[] = [];
+  let current = "";
+  const flush = () => {
+    if (!current || !ai.length) return;
+    const ci = skillCi(ai, mkt, { resamples });
+    out.push({
+      week: current,
+      n: ai.length,
+      skill: skillOf(ai, mkt),
+      ci_low: ci ? ci[0] : null,
+      ci_high: ci ? ci[1] : null,
+    });
+  };
+  for (const r of rows) {
+    const wk = weekStart(r.created_at);
+    if (!wk) continue;
+    if (wk !== current) {
+      flush();
+      current = wk;
+    }
+    ai.push(r.brier_ai);
+    mkt.push(r.brier_market);
+  }
+  flush();
+  return out;
+}
+
+export type DivergenceSummary = {
+  threshold: number;
+  n: number;
+  brier_ai: number | null;
+  brier_market: number | null;
+  skill: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+};
+
+/** Skill on the forecasts that disagreed with the market by at least `threshold`. */
+export function divergenceSkill(rows: EvidenceRow[], threshold = 0.1): DivergenceSummary {
+  const picked = rows.filter((r) => Math.abs(r.p - r.m) >= threshold - 1e-12);
+  if (!picked.length) {
+    return { threshold, n: 0, brier_ai: null, brier_market: null, skill: null, ci_low: null, ci_high: null };
+  }
+  const ai = picked.map((r) => r.brier_ai);
+  const mkt = picked.map((r) => r.brier_market);
+  const ci = skillCi(ai, mkt);
+  return {
+    threshold,
+    n: picked.length,
+    brier_ai: ai.reduce((s, v) => s + v, 0) / ai.length,
+    brier_market: mkt.reduce((s, v) => s + v, 0) / mkt.length,
+    skill: skillOf(ai, mkt),
+    ci_low: ci ? ci[0] : null,
+    ci_high: ci ? ci[1] : null,
+  };
+}
+
+export function buildEvidence(rows: EvidenceRow[]) {
+  return {
+    n: rows.length,
+    reliability: {
+      ai: reliabilityBuckets(
+        rows.map((r) => r.p),
+        rows.map((r) => r.yes),
+      ),
+      market: reliabilityBuckets(
+        rows.map((r) => r.m),
+        rows.map((r) => r.yes),
+      ),
+    },
+    skill_series: skillSeries(rows),
+    divergence: divergenceSkill(rows),
+  };
+}
+
 /** Forecast-only strategies never place orders, so their activity is the newest forecast. */
 export const FORECAST_ONLY_STRATEGIES = ["polymarket_prob"];
 

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { Heartbeat, PromotionRow } from "../api.ts";
-import { moneyVerdict, orderReason, predVerdict, strategyStage, systemVerdict } from "./verdict.ts";
+import {
+  moneyVerdict,
+  orderReason,
+  predVerdict,
+  skillStatusLabel,
+  strategyStage,
+  systemVerdict,
+} from "./verdict.ts";
 
 const NOW = Date.parse("2026-12-24T12:00:00Z");
 const HOUR = 3_600_000;
@@ -143,6 +150,15 @@ describe("systemVerdict", () => {
       chain: hb({ health: "off", age_min: null, status: null }),
     });
     assert.equal(v.text, "chain has never run");
+  });
+});
+
+describe("skillStatusLabel", () => {
+  it("maps gate status to a short label, small samples first", () => {
+    assert.equal(skillStatusLabel("blocked_negative_skill", 4).text, "Too few");
+    assert.equal(skillStatusLabel("blocked_negative_skill", 14).text, "No edge");
+    assert.equal(skillStatusLabel("blocked_uncertain", 14).text, "Not proven");
+    assert.equal(skillStatusLabel("calibrated", 40).text, "Edge");
   });
 });
 

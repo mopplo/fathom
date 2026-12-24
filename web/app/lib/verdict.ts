@@ -49,6 +49,15 @@ export function predVerdict(pred: PredVerdictInput | null | undefined, minSample
   }
 }
 
+/** Short label for a calibration bucket's gate status (category or pricing source). */
+export function skillStatusLabel(status: string, n: number, minN = 10): Verdict {
+  if (n < minN || status === "cold_start") return { tone: "muted", text: "Too few" };
+  if (status === "blocked_negative_skill") return { tone: "bad", text: "No edge" };
+  if (status === "blocked_uncertain") return { tone: "warn", text: "Not proven" };
+  if (status === "calibrated") return { tone: "ok", text: "Edge" };
+  return { tone: "muted", text: status };
+}
+
 export type StageName = "Live" | "Edge, waiting" | "Idle" | "No edge" | "Collecting";
 export type Stage = { stage: StageName; tone: Tone; reason: string };
 

@@ -27,10 +27,10 @@ import {
 } from "../store";
 import { connectBinance } from "../ws/binance";
 import { connectPolymarket, type PolyClient } from "../ws/polymarket";
-import { AiEvidenceGrid } from "./desk/AiEvidenceGrid";
 import { PortfolioStrip } from "./desk/PortfolioStrip";
 import { Shell } from "./layout/Shell";
 import { OpsDrawer } from "./OpsDrawer";
+import { EvidencePage } from "./pages/EvidencePage";
 import { TodayPage } from "./pages/TodayPage";
 import { ChainView } from "./views/ChainView";
 import { CryptoView } from "./views/CryptoView";
@@ -262,9 +262,7 @@ export function Board() {
 
       {tab.value === "EVIDENCE" ? (
         <div class="page">
-          <div class="overview">
-            <AiEvidenceGrid overview={overview.value} chain={chain.value} />
-          </div>
+          <EvidencePage />
         </div>
       ) : null}
 
