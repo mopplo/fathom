@@ -213,8 +213,23 @@ export type OverviewResponse = {
       brier_ai: number | null;
       brier_market: number | null;
       skill: number | null;
+      skill_ci_low?: number | null;
+      skill_ci_high?: number | null;
       shrinkage_w: number;
-      status: "cold_start" | "blocked_negative_skill" | "calibrated";
+      status: "cold_start" | "blocked_negative_skill" | "blocked_uncertain" | "calibrated";
+      arms?: Array<{
+        prompt_version: string;
+        model: string;
+        active: boolean;
+        n: number;
+        brier_ai: number | null;
+        brier_market: number | null;
+        skill: number | null;
+        skill_ci_low: number | null;
+        skill_ci_high: number | null;
+        shrinkage_w: number;
+        status: string;
+      }>;
       by_category: Record<
         string,
         {
@@ -251,19 +266,38 @@ export type OverviewResponse = {
       total: number;
       n_1h: number;
       mean_ret_1h: number | null;
+      median_ret_1h?: number | null;
       win_rate_1h: number | null;
       n_4h: number;
       mean_ret_4h: number | null;
+      median_ret_4h?: number | null;
       win_rate_4h: number | null;
       n_24h: number;
       mean_ret_24h: number | null;
+      median_ret_24h?: number | null;
       win_rate_24h: number | null;
+      cells?: Record<"1h" | "4h" | "24h", ChainCell>;
     }>;
   };
   alerts?: DeskAlert[];
   open_positions?: OpenPositionRow[];
   promotion?: PromotionRow[];
   recent_orders: Array<Record<string, unknown>>;
+};
+
+export type ChainCell = {
+  n: number;
+  missing: number;
+  missing_rate: number;
+  mean: number | null;
+  median: number | null;
+  net_median: number | null;
+  net_median_ci: [number, number] | null;
+  net_win_rate: number | null;
+  net_win_ci: [number, number] | null;
+  conservative_net_median: number | null;
+  p_value: number | null;
+  significant: boolean;
 };
 
 export type ChainPair = Record<string, unknown> & {

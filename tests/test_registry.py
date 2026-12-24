@@ -23,3 +23,35 @@ def test_promotion_edge():
     )
     assert not ok
     assert reason == "edge_after_cost"
+
+
+def test_promotion_rejects_backtest_that_only_loses_less_than_benchmark():
+    spec = find_spec("crypto_tsmom_daily")
+    assert spec is not None
+    ok, reason = promotion_ok(
+        {"trades": 658, "max_drawdown": 0.2, "pnl": -0.77, "excess_pnl": 53.0},
+        spec.promotion,
+    )
+    assert not ok
+    assert reason == "negative_pnl"
+
+
+def test_promotion_rejects_backtest_that_trails_benchmark():
+    spec = find_spec("crypto_tsmom_daily")
+    assert spec is not None
+    ok, reason = promotion_ok(
+        {"trades": 658, "max_drawdown": 0.2, "pnl": 5.0, "excess_pnl": -1.0},
+        spec.promotion,
+    )
+    assert not ok
+    assert reason == "no_excess_vs_benchmark"
+
+
+def test_promotion_accepts_backtest_beating_cash_and_benchmark():
+    spec = find_spec("crypto_tsmom_daily")
+    assert spec is not None
+    ok, reason = promotion_ok(
+        {"trades": 658, "max_drawdown": 0.2, "pnl": 5.0, "excess_pnl": 1.0},
+        spec.promotion,
+    )
+    assert ok, reason

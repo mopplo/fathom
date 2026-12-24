@@ -48,3 +48,27 @@ def test_category_profile_overrides_global_when_category_has_enough_samples():
     assert profile.weight_for("politics") > 0.0
     # Unknown category falls back to global summary
     assert profile.weight_for("weather") == pytest.approx(profile.overall.weight)
+
+
+def test_positive_but_noisy_skill_is_blocked_until_interval_clears_zero():
+    import random
+
+    rng = random.Random(3)
+    market = [0.15 + rng.random() * 0.1 for _ in range(30)]
+    # Mean AI Brier is slightly better than the market, but pair-by-pair it is noise.
+    ai = [m + rng.uniform(-0.12, 0.12) for m in market]
+    shift = (sum(ai) - sum(market)) / len(ai) + 0.004
+    ai = [a - shift for a in ai]
+    rows = [{"brier_ai": a, "brier_market": m} for a, m in zip(ai, market, strict=True)]
+    summary = summarize_calibration(rows)
+    assert summary.skill is not None and summary.skill > 0
+    assert summary.skill_ci_low is not None and summary.skill_ci_low <= 0
+    assert summary.status == "blocked_uncertain"
+    assert summary.weight == 0.0
+
+
+def test_clear_edge_reports_interval_above_zero():
+    rows = [{"brier_ai": 0.175, "brier_market": 0.200} for _ in range(120)]
+    summary = summarize_calibration(rows)
+    assert summary.skill_ci_low == pytest.approx(0.125)
+    assert summary.skill_ci_high == pytest.approx(0.125)

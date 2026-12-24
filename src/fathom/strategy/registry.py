@@ -92,6 +92,13 @@ def promotion_ok(report: dict, promotion: Promotion) -> tuple[bool, str]:
     edge = report.get("edge_after_cost")
     if edge is not None and float(edge) < promotion.min_edge_after_cost:
         return False, "edge_after_cost"
+    # Beating buy-and-hold in a falling market by sitting in cash is not an edge.
+    pnl = report.get("pnl")
+    if pnl is not None and float(pnl) <= 0:
+        return False, "negative_pnl"
+    excess = report.get("excess_pnl")
+    if excess is not None and float(excess) <= 0:
+        return False, "no_excess_vs_benchmark"
     drawdown_pct = float(report.get("max_drawdown") or 0) * 100
     if drawdown_pct > promotion.max_drawdown_pct:
         return False, "max_drawdown"

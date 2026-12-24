@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import json
 import logging
 import sys
+from datetime import UTC, datetime
 from typing import Any
+
+import httpx
 
 from fathom.adapters.polymarket import PolymarketAdapter
 from fathom.core.config import Settings, get_settings
@@ -12,11 +16,42 @@ from fathom.notify.telegram import TelegramNotifier
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.budget import BudgetBreaker
 from fathom.research.client import OpenCodeGoClient
+from fathom.research.price_markets import PriceContext, build_price_context
+from fathom.research.prompts import variant_for_market
 from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
 from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
 
 logger = logging.getLogger("fathom.scan")
+
+
+def _binance_spot(symbols: list[str]) -> dict[str, float]:
+    if not symbols:
+        return {}
+    resp = httpx.get(
+        "https://data-api.binance.vision/api/v3/ticker/price",
+        params={"symbols": json.dumps(symbols, separators=(",", ":"))},
+        timeout=10.0,
+    )
+    resp.raise_for_status()
+    return {row["symbol"]: float(row["price"]) for row in resp.json()}
+
+
+def _price_context(conn: Any, settings: Settings) -> PriceContext:
+    if not settings.quant_price_markets_enabled:
+        return PriceContext()
+    try:
+        return build_price_context(
+            now=datetime.now(UTC),
+            symbols=["BTCUSDT", "ETHUSDT"],
+            load_klines=lambda symbol, start, end: repos.load_kline_history(
+                conn, instrument=symbol, interval="1h", start=start, end=end
+            ),
+            fetch_spot=_binance_spot,
+        )
+    except Exception:
+        logger.warning("price context unavailable; threshold markets use the LLM", exc_info=True)
+        return PriceContext()
 
 
 def run(
@@ -25,6 +60,7 @@ def run(
     research: Any | None = None,
     notifier: Any | None = None,
     settings: Settings | None = None,
+    price_context: PriceContext | None = None,
 ) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     settings = settings or get_settings()
@@ -37,6 +73,7 @@ def run(
     detail: dict = {
         "candidates": 0,
         "forecasts": 0,
+        "quant_forecasts": 0,
         "notified": 0,
         "notify_errors": 0,
         "skipped_budget": 0,
@@ -63,6 +100,12 @@ def run(
                 try:
                     cfg = FilterConfig.from_settings(settings)
                     budget = BudgetBreaker(usage_conn, settings.llm_daily_budget_usd)
+                    price_ctx = (
+                        price_context
+                        if price_context is not None
+                        else _price_context(conn, settings)
+                    )
+                    conn.commit()
                     markets = adapter.list_tradable_markets()
                     detail["tradable_listed"] = len(markets)
                     detail["listed"] = len(markets)
@@ -88,7 +131,11 @@ def run(
                                 cand_id = repos.insert_candidate(conn, candidate, snap_id)
                                 detail["candidates"] += 1
 
-                                if estimates_done >= settings.llm_max_estimates_per_run:
+                                quant = price_ctx.price_candidate(candidate)
+                                if (
+                                    quant is None
+                                    and estimates_done >= settings.llm_max_estimates_per_run
+                                ):
                                     continue
                                 if repos.has_recent_forecast(
                                     conn,
@@ -98,23 +145,32 @@ def run(
                                 ):
                                     detail["skipped_recent"] += 1
                                     continue
-                                if not budget.allow(0.05):
-                                    detail["skipped_budget"] += 1
-                                    continue
 
-                                worth, triage_cost = research.triage_worth_estimating(
-                                    candidate
-                                )
-                                budget.record(triage_cost)
-                                if not worth:
-                                    continue
+                                if quant is not None:
+                                    result = quant
+                                else:
+                                    if not budget.allow(0.05):
+                                        detail["skipped_budget"] += 1
+                                        continue
 
-                                if not budget.allow(0.05):
-                                    detail["skipped_budget"] += 1
-                                    continue
+                                    worth, triage_cost = research.triage_worth_estimating(
+                                        candidate
+                                    )
+                                    budget.record(triage_cost)
+                                    if not worth:
+                                        continue
 
-                                result = research.estimate(candidate)
-                                budget.record(result.cost_usd)
+                                    if not budget.allow(0.05):
+                                        detail["skipped_budget"] += 1
+                                        continue
+
+                                    variant = (
+                                        variant_for_market(candidate.market_id)
+                                        if settings.pred_ab_enabled
+                                        else "informed"
+                                    )
+                                    result = research.estimate(candidate, variant=variant)
+                                    budget.record(result.cost_usd)
                                 if result.estimate is None:
                                     logger.warning(
                                         "estimate failed for %s: %s",
@@ -143,6 +199,11 @@ def run(
                                     ),
                                 )
                                 detail["forecasts"] += 1
+                                if quant is not None:
+                                    # Scored against the market like any forecast, but never
+                                    # proposed or notified: it exists to measure the model.
+                                    detail["quant_forecasts"] += 1
+                                    continue
                                 estimates_done += 1
 
                                 open_exp = repos.get_open_exposure_usd(conn)

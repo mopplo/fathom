@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  backtestEdgeOk,
   buildDeskAlerts,
   collapseRecentOrders,
   computePredCalibration,
+  groupCalibrationByVersion,
   enrichOpenPositions,
   laneForVenue,
   liveEdge,
@@ -115,6 +117,47 @@ describe("board helpers", () => {
     assert.ok(Math.abs(good.shrinkage_w - 0.5) < 1e-6);
   });
 
+  it("blocks a positive but statistically indistinguishable skill and reports the interval", () => {
+    const market = Array.from({ length: 30 }, (_, i) => 0.15 + (i % 10) * 0.01);
+    // AI is better on average by a hair, but pair by pair it is noise.
+    const ai = market.map((m, i) => m + (i % 2 ? 0.12 : -0.12) * ((i % 7) / 7) - 0.004);
+    const rows = market.map((m, i) => ({ brier_ai: ai[i], brier_market: m }));
+    const cal = computePredCalibration(rows);
+    assert.ok((cal.skill ?? 0) > 0);
+    assert.ok(cal.skill_ci_low != null && cal.skill_ci_low <= 0);
+    assert.equal(cal.status, "blocked_uncertain");
+    assert.equal(cal.shrinkage_w, 0);
+
+    const clear = computePredCalibration(
+      Array.from({ length: 30 }, () => ({ brier_ai: 0.16, brier_market: 0.2 })),
+    );
+    assert.ok(Math.abs((clear.skill_ci_low ?? 0) - 0.2) < 1e-9);
+  });
+
+  it("groups outcomes by prompt version and model so arms never mix", () => {
+    const mk = (n: number, ai: number, version: string, model: string, at: string) =>
+      Array.from({ length: n }, () => ({
+        brier_ai: ai,
+        brier_market: 0.2,
+        created_at: at,
+        forecasts: { prompt_version: version, model },
+      }));
+    const groups = groupCalibrationByVersion([
+      ...mk(30, 0.25, "v0.1.0", "kimi-k3", "2026-12-20T00:00:00Z"),
+      ...mk(30, 0.3, "v0.1.0-blind", "kimi-k3", "2026-12-21T00:00:00Z"),
+      ...mk(12, 0.1, "qv1", "quant_lognormal", "2026-12-22T00:00:00Z"),
+      { brier_ai: 0.1, brier_market: 0.2, forecasts: null },
+      { brier_ai: 0.1, brier_market: 0.2, forecasts: [{ prompt_version: "v0.1.0", model: "kimi-k3" }] },
+    ]);
+    const byKey = Object.fromEntries(groups.map((g) => [`${g.prompt_version}|${g.model}`, g]));
+    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.n, 31);
+    assert.equal(byKey["v0.1.0-blind|kimi-k3"].bucket.n, 30);
+    assert.equal(byKey["qv1|quant_lognormal"].bucket.status, "calibrated");
+    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.status, "blocked_negative_skill");
+    assert.equal(groups.length, 4);
+    assert.equal(groups.find((g) => g.prompt_version === "unknown")?.bucket.n, 1);
+  });
+
   it("collapses consecutive duplicate rejected orders and resolves market question", () => {
     const marketQuestions = new Map([["0xabc123456789", "Will BTC hit $150k in 2026?"]]);
     const raw = [
@@ -200,6 +243,52 @@ describe("board helpers", () => {
     assert.equal(chain[0].n_4h, 2);
     assert.ok(Math.abs((chain[0].mean_ret_4h ?? 0) - 0.04) < 1e-9);
     assert.equal(chain[0].win_rate_4h, 0.5);
+    assert.ok(Math.abs((chain[0].median_ret_4h ?? 0) - 0.04) < 1e-9);
+    assert.equal(chain[0].median_ret_24h, -0.1);
+
+    const skewed = summarizeChainSignals([
+      { kind: "new_pool", ret_24h: -0.2 },
+      { kind: "new_pool", ret_24h: -0.1 },
+      { kind: "new_pool", ret_24h: 3.0 },
+    ]);
+    assert.equal(skewed[0].median_ret_24h, -0.1);
+    assert.ok((skewed[0].mean_ret_24h ?? 0) > 0.8);
+
+    const net = summarizeChainSignals(
+      [
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: 0.05 },
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: 0.03 },
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: 0.01 },
+        // matured long ago and never evaluated: the pair vanished
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: null },
+        // too young to evaluate yet: must not count as missing
+        { kind: "a", created_at: "2026-12-23T23:00:00Z", ret_24h: null },
+      ],
+      { now: Date.parse("2026-12-24T00:00:00Z"), roundTripCost: 0.02 },
+    );
+    const cell = net[0].cells["24h"];
+    assert.equal(cell.n, 3);
+    assert.equal(cell.missing, 1);
+    assert.ok(Math.abs(cell.missing_rate - 0.25) < 1e-9);
+    assert.ok(Math.abs((cell.net_median ?? 0) - 0.01) < 1e-9);
+    assert.ok(Math.abs((cell.net_win_rate ?? 0) - 2 / 3) < 1e-9);
+    // 3 observed (net +0.03, +0.01, -0.01) plus one vanished pair counted as -100%
+    assert.ok(Math.abs(cell.conservative_net_median ?? 1) < 1e-9);
+    assert.equal(cell.significant, false);
+
+    const strong = summarizeChainSignals(
+      [
+        ...Array.from({ length: 40 }, () => ({ kind: "up", ret_1h: 0.08 })),
+        ...Array.from({ length: 40 }, () => ({ kind: "flat", ret_1h: 0.001 })),
+        ...Array.from({ length: 40 }, (_, i) => ({ kind: "noise", ret_1h: i % 2 ? 0.05 : -0.05 })),
+      ],
+      { now: Date.parse("2026-12-24T00:00:00Z"), roundTripCost: 0.02 },
+    );
+    const byKind = Object.fromEntries(strong.map((s) => [s.kind, s.cells["1h"]]));
+    assert.equal(byKind.up.significant, true);
+    assert.equal(byKind.flat.significant, false);
+    assert.equal(byKind.noise.significant, false);
+    assert.ok(byKind.up.net_median_ci && byKind.up.net_median_ci[0] > 0);
 
     const alerts = buildDeskAlerts({
       controls: [
@@ -240,5 +329,16 @@ describe("board helpers", () => {
     assert.ok(alerts.some((a) => a.id === "pred:calibration_gate"));
     assert.ok(alerts.some((a) => a.id === "cap:pred_edge_paper"));
     assert.ok(alerts.some((a) => a.id === "job:scan"));
+  });
+});
+
+describe("backtestEdgeOk", () => {
+  it("requires positive pnl and positive excess over buy-and-hold", () => {
+    assert.equal(backtestEdgeOk({ pnl: -0.77, excess_pnl: 53 }), false);
+    assert.equal(backtestEdgeOk({ pnl: 5, excess_pnl: -1 }), false);
+    assert.equal(backtestEdgeOk({ pnl: 5, excess_pnl: 1 }), true);
+    assert.equal(backtestEdgeOk({ pnl: 5 }), true);
+    assert.equal(backtestEdgeOk({}), false);
+    assert.equal(backtestEdgeOk(null), false);
   });
 });

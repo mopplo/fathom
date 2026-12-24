@@ -9,6 +9,13 @@ function pct(v: number | null | undefined, digits = 1): string {
   return `${p > 0 ? "+" : ""}${p.toFixed(digits)}%`;
 }
 
+function armLabel(version: string): string {
+  if (version.endsWith("-blind")) return "LLM · blind";
+  if (version.startsWith("qv")) return "vol model";
+  if (version === "unknown") return "untagged";
+  return "LLM · sees price";
+}
+
 export function AiEvidenceGrid({
   overview,
   chain,
@@ -22,6 +29,10 @@ export function AiEvidenceGrid({
   const liveSignals = (chain?.signals ?? []).slice(0, 2);
   const predSkillPct = pred?.skill != null ? pred.skill * 100 : null;
   const shrinkPct = pred ? Math.round(pred.shrinkage_w * 100) : 100;
+  const skillCi =
+    pred?.skill_ci_low != null && pred?.skill_ci_high != null
+      ? `95% CI ${(pred.skill_ci_low * 100).toFixed(1)}% to ${(pred.skill_ci_high * 100).toFixed(1)}%`
+      : null;
 
   return (
     <>
@@ -49,6 +60,7 @@ export function AiEvidenceGrid({
             <strong class={(predSkillPct ?? 0) > 0 ? "ok" : "bad"}>
               {predSkillPct == null ? "—" : `${predSkillPct >= 0 ? "+" : ""}${predSkillPct.toFixed(1)}%`}
             </strong>
+            {skillCi ? <span class="muted cell-sub">{skillCi}</span> : null}
           </div>
           <div>
             <span class="muted">SHRINK WEIGHT</span>
@@ -56,11 +68,50 @@ export function AiEvidenceGrid({
           </div>
         </div>
 
+        {(pred?.arms ?? []).length > 1 ? (
+          <table class="desk-table" style={{ marginTop: "0.5rem" }}>
+            <thead>
+              <tr>
+                <th>arm</th>
+                <th class="num">n</th>
+                <th class="num">skill (95% CI)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(pred?.arms ?? []).map((arm) => (
+                <tr key={`${arm.prompt_version}|${arm.model}`}>
+                  <td title={`${arm.prompt_version} · ${arm.model}`}>
+                    {armLabel(arm.prompt_version)}
+                    {arm.active ? " *" : ""}
+                  </td>
+                  <td class="num">{arm.n}</td>
+                  <td class={`num ${(arm.skill_ci_low ?? -1) > 0 ? "ok" : "muted"}`}>
+                    {arm.skill == null
+                      ? "—"
+                      : `${(arm.skill * 100).toFixed(1)}%` +
+                        (arm.skill_ci_low != null && arm.skill_ci_high != null
+                          ? ` [${(arm.skill_ci_low * 100).toFixed(1)}, ${(arm.skill_ci_high * 100).toFixed(1)}]`
+                          : "")}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : null}
+        {(pred?.arms ?? []).length > 1 ? (
+          <div class="meta" style={{ marginTop: "0.25rem" }}>
+            * drives trading · blind arm never sees the market price: if it does no worse than the
+            informed arm, the model is anchoring, not adding information
+          </div>
+        ) : null}
+
         {(pred?.top_positive ?? []).length === 0 ? (
           <div class="gate-note">
             {pred?.status === "blocked_negative_skill"
               ? "Gate active: AI Brier exceeds market consensus. Shrinkage weight is 0% (no new orders); scan continues recording forecasts."
-              : "0 candidates exceed 1.5% round-trip cost after shrinkage."}
+              : pred?.status === "blocked_uncertain"
+                ? "Gate active: AI looks better than the market, but the 95% interval still includes zero. No new orders until it clears."
+                : "0 candidates exceed 1.5% round-trip cost after shrinkage."}
           </div>
         ) : (
           <ul class="ov-list compact">
@@ -142,34 +193,69 @@ export function AiEvidenceGrid({
         {chainRows.length === 0 ? (
           <EmptyState title="No CHAIN signals (7d)" reason={overview?.empty_reasons.CHAIN} />
         ) : (
-          <table class="desk-table">
-            <thead>
-              <tr>
-                <th>signal</th>
-                <th class="num">7d</th>
-                <th class="num">+1h</th>
-                <th class="num">+4h</th>
-                <th class="num">win 4h</th>
-              </tr>
-            </thead>
-            <tbody>
-              {chainRows.map((row) => (
-                <tr key={row.kind} onClick={() => (lane.value = "CHAIN")}>
-                  <td>{row.kind}</td>
-                  <td class="num">{row.total}</td>
-                  <td class={`num ${(row.mean_ret_1h ?? 0) >= 0 ? "ok" : "bad"}`}>
-                    {row.n_1h > 0 ? pct(row.mean_ret_1h) : "wait"}
-                  </td>
-                  <td class={`num ${(row.mean_ret_4h ?? 0) >= 0 ? "ok" : "bad"}`}>
-                    {row.n_4h > 0 ? pct(row.mean_ret_4h) : "wait"}
-                  </td>
-                  <td class="num">
-                    {row.win_rate_4h != null ? `${Math.round(row.win_rate_4h * 100)}%` : "—"}
-                  </td>
+          <>
+            <table class="desk-table">
+              <thead>
+                <tr>
+                  <th>signal</th>
+                  <th class="num">7d</th>
+                  <th class="num">+1h</th>
+                  <th class="num">+4h</th>
+                  <th class="num">+24h</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {chainRows.map((row) => (
+                  <tr key={row.kind} onClick={() => (lane.value = "CHAIN")}>
+                    <td>{row.kind}</td>
+                    <td class="num">{row.total}</td>
+                    {(["1h", "4h", "24h"] as const).map((h) => {
+                      const c = row.cells?.[h];
+                      if (!c || (c.n === 0 && c.missing === 0)) {
+                        return (
+                          <td key={h} class="num muted" title="awaiting horizon">
+                            wait
+                          </td>
+                        );
+                      }
+                      const v = c.net_median;
+                      const ci = c.net_median_ci;
+                      return (
+                        <td
+                          key={h}
+                          class={`num ${c.n === 0 ? "muted" : c.significant ? "ok" : "muted"}`}
+                          title={
+                            `n=${c.n} · lost ${c.missing} (${Math.round(c.missing_rate * 100)}%)` +
+                            ` · net median ${pct(v)}` +
+                            (ci ? ` [${pct(ci[0])}, ${pct(ci[1])}]` : "") +
+                            ` · gross median ${pct(c.median)}` +
+                            ` · if lost = -100%: ${pct(c.conservative_net_median)}` +
+                            ` · ${c.significant ? "significant after FDR control" : "not significant"}`
+                          }
+                        >
+                          {c.n > 0 ? (
+                            <>
+                              {pct(v)}
+                              {c.significant ? " *" : ""}
+                              <span class="muted cell-sub">
+                                {c.net_win_rate != null ? `${Math.round(c.net_win_rate * 100)}%` : ""}
+                                {c.missing > 0 ? ` · ${Math.round(c.missing_rate * 100)}% lost` : ""}
+                              </span>
+                            </>
+                          ) : (
+                            "wait"
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div class="meta" style={{ marginTop: "0.35rem" }}>
+              net median return after a 2% round trip · win rate · share of pairs lost · * = survives false-discovery control across all cells
+            </div>
+          </>
         )}
         {liveSignals.length > 0 ? (
           <ul class="ov-list compact" style={{ marginTop: "0.35rem" }}>

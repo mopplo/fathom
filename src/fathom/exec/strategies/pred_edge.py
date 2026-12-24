@@ -12,6 +12,7 @@ from fathom.research.calibration import (
     build_calibration_profile,
     shrink_probability,
 )
+from fathom.research.prompts import prompt_version_for
 from fathom.strategy.context import DictFeatures, StrategyContext
 from fathom.strategy.marketdata import MemoryMarketData
 from fathom.strategy.registry import version_for
@@ -64,7 +65,7 @@ class PredEdgeStrategy:
         return out
 
 
-def _load_forecast_rows(conn: psycopg.Connection) -> list[dict]:
+def _load_forecast_rows(conn: psycopg.Connection, prompt_version: str) -> list[dict]:
     return conn.execute(
         """
         SELECT DISTINCT ON (f.venue, f.market_id)
@@ -87,19 +88,27 @@ def _load_forecast_rows(conn: psycopg.Connection) -> list[dict]:
           LIMIT 1
         ) c ON TRUE
         LEFT JOIN markets m ON m.venue = f.venue AND m.market_id = f.market_id
+        WHERE f.prompt_version = %(prompt_version)s
         ORDER BY f.venue, f.market_id, f.created_at DESC
-        """
+        """,
+        {"prompt_version": prompt_version},
     ).fetchall()
 
 
-def _load_calibration_rows(conn: psycopg.Connection) -> list[dict]:
+def _load_calibration_rows(
+    conn: psycopg.Connection, prompt_version: str, model: str | None = None
+) -> list[dict]:
     try:
         rows = conn.execute(
             """
             SELECT o.brier_ai, o.brier_market, m.category
             FROM outcomes o
+            JOIN forecasts f ON f.id = o.forecast_id
             LEFT JOIN markets m ON m.venue = o.venue AND m.market_id = o.market_id
-            """
+            WHERE f.prompt_version = %(prompt_version)s
+              AND (%(model)s::text IS NULL OR f.model = %(model)s)
+            """,
+            {"prompt_version": prompt_version, "model": model},
         ).fetchall()
     except Exception:
         return []
@@ -121,8 +130,11 @@ def collect_pred_edge_signals(
 ) -> list[Signal]:
     """Compatibility shell: load forecasts + calibration, shrink p toward m, then size."""
     open_markets = open_markets or set()
-    rows = [dict(row) for row in _load_forecast_rows(conn)]
-    profile = build_calibration_profile(_load_calibration_rows(conn))
+    prompt_version = prompt_version_for(settings.pred_prompt_variant)
+    rows = [dict(row) for row in _load_forecast_rows(conn, prompt_version)]
+    profile = build_calibration_profile(
+        _load_calibration_rows(conn, prompt_version, settings.pred_calibration_model or None)
+    )
     ctx = StrategyContext(
         now=datetime.now(UTC),
         data=MemoryMarketData(),

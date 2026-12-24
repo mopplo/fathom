@@ -162,17 +162,21 @@ def run_backtest(
             after = derived[key].realized_pnl_usd
             if intent.side == "sell":
                 round_trips.append(after - before)
-            realized_so_far = after
             notionals.append(sim.price * sim.qty)
 
+        derived = derive_positions(fills)
         mtm = 0.0
-        for (strat, symbol, _mode), pos in derive_positions(fills).items():
-            if strat != strategy.name or pos.qty <= 0:
+        realized_so_far = 0.0
+        for (strat, symbol, _mode), pos in derived.items():
+            if strat != strategy.name:
+                continue
+            realized_so_far += pos.realized_pnl_usd
+            if pos.qty <= 0:
                 continue
             closes = data.closes(symbol, interval, 1, now)
             if closes:
                 mtm += pos.qty * closes[-1]
-        cost = _open_cost(derive_positions(fills), strategy.name)
+        cost = _open_cost(derived, strategy.name)
         equity.append(bankroll_usd + realized_so_far + mtm - cost)
 
         if symbols:

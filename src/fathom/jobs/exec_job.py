@@ -15,8 +15,10 @@ from fathom.exec.live_gate import check_live_gate
 from fathom.exec.reconcile import reconcile_live_crypto
 from fathom.exec.strategies import strategy_control_name
 from fathom.jobs.chain_scan import run_chain_scan
+from fathom.jobs.watchdog import WatchdogState, maybe_run_watchdog
 from fathom.ledger.equity import maybe_auto_resume_daily_halt
 from fathom.ledger.mark import mark_open_positions
+from fathom.notify.telegram import TelegramNotifier
 from fathom.runner.locks import try_strategy_lock, unlock_strategy
 from fathom.runner.scheduler import due_strategies
 from fathom.strategy.registry import find_spec, lane_for
@@ -205,6 +207,8 @@ def main(argv: list[str] | None = None) -> None:
     if args.loop:
         last_chain = 0.0
         last_run: dict[str, datetime] = {}
+        watchdog_state = WatchdogState()
+        watchdog_notifier = TelegramNotifier(settings)
         while True:
             now = datetime.now(UTC)
             due = due_strategies(strategies, last_run, now)
@@ -218,6 +222,12 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(code)
             if with_chain:
                 last_chain = maybe_run_chain_scan(last_chain)
+            maybe_run_watchdog(
+                watchdog_state,
+                now_ts=time.time(),
+                settings=settings,
+                notifier=watchdog_notifier,
+            )
             time.sleep(max(5, settings.exec_live_tick_seconds))
     else:
         sys.exit(run_once(strategies=strategies, mode=args.mode, live=args.live))
