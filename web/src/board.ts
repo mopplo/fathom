@@ -27,6 +27,12 @@ export function liveEdge(p: number | null | undefined, mid: number | null | unde
   return p - mid;
 }
 
+/** Beating buy-and-hold in a falling market by sitting in cash is not an edge. */
+export function backtestEdgeOk(report: Record<string, unknown> | null | undefined): boolean {
+  if (report?.pnl == null || Number(report.pnl) <= 0) return false;
+  return report.excess_pnl == null || Number(report.excess_pnl) > 0;
+}
+
 export function hoursToEnd(endTime: string | null | undefined, now = Date.now()): number | null {
   if (!endTime) return null;
   const t = Date.parse(endTime);

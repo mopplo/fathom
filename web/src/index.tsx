@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import { supabase } from "./db";
 import {
+  backtestEdgeOk,
   buildDeskAlerts,
   collapseRecentOrders,
   computePredCalibration,
@@ -684,14 +685,7 @@ app.get("/api/overview", async (c) => {
     const btTrades = rep?.trades != null ? Number(rep.trades) : 0;
     const samples = lane === "PRED" ? Math.max(btTrades, predCal.n) : btTrades;
     const maxDdPct = rep?.max_drawdown != null ? Number(rep.max_drawdown) * 100 : null;
-    const edgeOk =
-      lane === "PRED"
-        ? (predCal.skill ?? -1) > 0
-        : rep?.excess_pnl != null
-          ? Number(rep.excess_pnl) > 0
-          : rep?.pnl != null
-            ? Number(rep.pnl) > 0
-            : false;
+    const edgeOk = lane === "PRED" ? (predCal.skill ?? -1) > 0 : backtestEdgeOk(rep);
     const ddOk = maxDdPct == null || maxDdPct <= promo.max_drawdown_pct;
     const stage =
       String(ctrl.mode) === "live"

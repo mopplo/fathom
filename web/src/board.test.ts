@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  backtestEdgeOk,
   buildDeskAlerts,
   collapseRecentOrders,
   computePredCalibration,
@@ -250,5 +251,16 @@ describe("board helpers", () => {
     assert.ok(alerts.some((a) => a.id === "pred:calibration_gate"));
     assert.ok(alerts.some((a) => a.id === "cap:pred_edge_paper"));
     assert.ok(alerts.some((a) => a.id === "job:scan"));
+  });
+});
+
+describe("backtestEdgeOk", () => {
+  it("requires positive pnl and positive excess over buy-and-hold", () => {
+    assert.equal(backtestEdgeOk({ pnl: -0.77, excess_pnl: 53 }), false);
+    assert.equal(backtestEdgeOk({ pnl: 5, excess_pnl: -1 }), false);
+    assert.equal(backtestEdgeOk({ pnl: 5, excess_pnl: 1 }), true);
+    assert.equal(backtestEdgeOk({ pnl: 5 }), true);
+    assert.equal(backtestEdgeOk({}), false);
+    assert.equal(backtestEdgeOk(null), false);
   });
 });
