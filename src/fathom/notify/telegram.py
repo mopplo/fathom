@@ -32,6 +32,22 @@ class TelegramNotifier:
     def enabled(self) -> bool:
         return bool(self.settings.telegram_bot_token and self.settings.telegram_chat_id)
 
+    def send_text(self, text: str) -> dict[str, Any] | None:
+        """Plain HTML message with no buttons, for operational alerts."""
+        if not self.enabled:
+            return None
+        url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
+        resp = self._http().post(
+            url,
+            json={
+                "chat_id": self.settings.telegram_chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+            },
+        )
+        resp.raise_for_status()
+        return resp.json()
+
     def send_candidate(
         self,
         *,
