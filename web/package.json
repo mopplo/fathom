@@ -10,7 +10,7 @@
     "deploy": "vite build && wrangler deploy",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p app/tsconfig.json",
     "typecheck:app": "tsc --noEmit -p app/tsconfig.json",
-    "test": "node --experimental-strip-types --test src/telegram.test.ts src/board.test.ts src/stats.test.ts app/ws/parse.test.ts app/lib/edge.test.ts app/lib/sparkline.test.ts"
+    "test": "node --experimental-strip-types --test src/telegram.test.ts src/board.test.ts src/stats.test.ts app/ws/parse.test.ts app/lib/edge.test.ts app/lib/sparkline.test.ts app/lib/verdict.test.ts"
   },
   "dependencies": {
     "@preact/signals": "^2.11.4",

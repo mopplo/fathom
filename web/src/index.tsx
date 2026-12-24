@@ -10,6 +10,7 @@ import {
   enrichOpenPositions,
   hoursToEnd,
   laneForVenue,
+  lastActivityByStrategy,
   liveEdge,
   parseClobTokenIds,
   summarizeChainSignals,
@@ -394,6 +395,8 @@ app.get("/api/overview", async (c) => {
     { data: recentForecasts },
     { data: backtestRuns },
     chainSignals7d,
+    { data: activityOrders },
+    { data: latestForecast },
   ] = await Promise.all([
     // Per-name latest — exec ticks every ~1m and would drown scan/settle in a global LIMIT 40.
     latestJob(db, "scan"),
@@ -433,9 +436,20 @@ app.get("/api/overview", async (c) => {
       .order("id", { ascending: false })
       .limit(30),
     fetchChainReturns(db, sevenDaysIso),
+    db
+      .from("exec_orders")
+      .select("strategy,created_at")
+      .gte("created_at", sevenDaysIso)
+      .order("created_at", { ascending: false })
+      .limit(2000),
+    db.from("forecasts").select("created_at").order("created_at", { ascending: false }).limit(1),
   ]);
 
   const lastExec = lastExecLive ?? lastExecPaper ?? lastCexPaper;
+  const lastActivity = lastActivityByStrategy(
+    activityOrders ?? [],
+    latestForecast?.[0]?.created_at ? String(latestForecast[0].created_at) : null,
+  );
 
   const scanMin = ageMinutes(lastScan?.finished_at || lastScan?.started_at);
   const execMin = ageMinutes(lastExec?.finished_at || lastExec?.started_at);
@@ -748,6 +762,7 @@ app.get("/api/overview", async (c) => {
       limit_drawdown_pct: promo.max_drawdown_pct,
       edge_ok: edgeOk,
       stage,
+      last_activity_at: lastActivity.get(name) ?? null,
     };
   });
 

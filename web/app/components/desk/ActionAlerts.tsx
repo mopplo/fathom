@@ -1,5 +1,5 @@
 import type { DeskAlert } from "../../api";
-import { lane } from "../../store";
+import { tab } from "../../store";
 
 export function ActionAlerts({ alerts }: { alerts: DeskAlert[] }) {
   if (!alerts.length) return null;
@@ -19,10 +19,10 @@ export function ActionAlerts({ alerts }: { alerts: DeskAlert[] }) {
                 type="button"
                 class="alert-jump"
                 onClick={() => {
-                  lane.value = "STRATEGIES";
+                  tab.value = "EVIDENCE";
                 }}
               >
-                4 STRATEGIES
+                Evidence
               </button>
             ) : null}
           </div>

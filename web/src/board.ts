@@ -558,6 +558,30 @@ function winRate(items: Array<Record<string, unknown>>, col: string): number | n
   return n ? wins / n : null;
 }
 
+/** Forecast-only strategies never place orders, so their activity is the newest forecast. */
+export const FORECAST_ONLY_STRATEGIES = ["polymarket_prob"];
+
+export function lastActivityByStrategy(
+  orders: Array<Record<string, unknown>>,
+  latestForecastAt: string | null,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const row of orders) {
+    const strategy = String(row.strategy ?? "");
+    const at = row.created_at ? String(row.created_at) : "";
+    if (!strategy || !at) continue;
+    const prev = out.get(strategy);
+    if (!prev || at > prev) out.set(strategy, at);
+  }
+  if (latestForecastAt) {
+    for (const strategy of FORECAST_ONLY_STRATEGIES) {
+      const prev = out.get(strategy);
+      if (!prev || latestForecastAt > prev) out.set(strategy, latestForecastAt);
+    }
+  }
+  return out;
+}
+
 export type DeskAlert = {
   id: string;
   level: "bad" | "warn" | "info";

@@ -1,7 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { fmtNum } from "../../lib/edge";
-import { binanceConn, execState, loadError, overview, polyConn, status } from "../../store";
-import { SystemPulse } from "../SystemPulse";
+import { binanceConn, execState, loadError, polyConn } from "../../store";
 import { TopBar } from "../TopBar";
 
 function connClass(state: string) {
@@ -13,10 +11,12 @@ function connClass(state: string) {
 export function Shell({
   lagMs,
   onKeys,
+  onOps,
   children,
 }: {
   lagMs: number | null;
   onKeys: () => void;
+  onOps: () => void;
   children: ComponentChildren;
 }) {
   const controls = execState.value?.controls ?? [];
@@ -28,22 +28,9 @@ export function Shell({
       ? "HALTED"
       : "PAPER";
 
-  const wsOk = binanceConn.value === "LIVE" || polyConn.value === "LIVE";
-  const wsConnecting =
-    binanceConn.value === "RECONNECTING" ||
-    polyConn.value === "RECONNECTING" ||
-    binanceConn.value === "STALE" ||
-    polyConn.value === "STALE";
-  const feedHealth: "OK" | "DEGRADED" | "OFF" = wsOk
-    ? "OK"
-    : wsConnecting || overview.value != null
-      ? "DEGRADED"
-      : "OFF";
-
   return (
-    <div class="board board-v4">
-      <TopBar execMode={execMode} feedHealth={feedHealth} />
-      <SystemPulse overview={overview.value} />
+    <div class="board">
+      <TopBar execMode={execMode} onOps={onOps} />
       {children}
       <footer class="status">
         <span>
@@ -51,15 +38,6 @@ export function Shell({
         </span>
         <span>
           binance <strong class={connClass(binanceConn.value)}>{binanceConn.value}</strong>
-        </span>
-        <span>
-          candidates <strong>{status.value?.candidates ?? "—"}</strong>
-        </span>
-        <span>
-          forecasts <strong>{status.value?.forecasts ?? "—"}</strong>
-        </span>
-        <span>
-          llm $<strong>{fmtNum(status.value?.llm_today?.cost_usd, 4)}</strong>
         </span>
         <span>
           lag <strong>{lagMs == null ? "—" : `${lagMs}ms`}</strong>

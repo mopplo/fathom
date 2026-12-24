@@ -1,6 +1,6 @@
 import type { OverviewResponse } from "../../api";
 import { fmtNum, fmtSigned } from "../../lib/edge";
-import { cryptoQuotes, lane, selectedId } from "../../store";
+import { cryptoQuotes, openMarket, selectedId, tab } from "../../store";
 import { EmptyState } from "../EmptyState";
 
 function fmtAge(hours: number | null): string {
@@ -51,9 +51,9 @@ export function RiskAndPromotion({ overview }: { overview: OverviewResponse | nu
                     onClick={() => {
                       if (p.lane === "PRED") {
                         selectedId.value = p.symbol_or_market;
-                        lane.value = "PRED";
+                        openMarket("PRED");
                       } else {
-                        lane.value = "CRYPTO";
+                        openMarket("CRYPTO");
                       }
                     }}
                   >
@@ -80,8 +80,8 @@ export function RiskAndPromotion({ overview }: { overview: OverviewResponse | nu
         <section class="ov-card">
           <div class="section-h-bar">
             <span>PROMOTION GATE</span>
-            <button type="button" class="link-btn" onClick={() => (lane.value = "STRATEGIES")}>
-              4 STRATEGIES
+            <button type="button" class="link-btn" onClick={() => (tab.value = "LEDGER")}>
+              Ledger
             </button>
           </div>
           {promotions.length === 0 ? (
@@ -99,7 +99,7 @@ export function RiskAndPromotion({ overview }: { overview: OverviewResponse | nu
               </thead>
               <tbody>
                 {promotions.map((row) => (
-                  <tr key={row.strategy} onClick={() => (lane.value = "STRATEGIES")}>
+                  <tr key={row.strategy} onClick={() => (tab.value = "LEDGER")}>
                     <td>{row.strategy}</td>
                     <td>
                       <span
@@ -140,7 +140,7 @@ export function RiskAndPromotion({ overview }: { overview: OverviewResponse | nu
                 const status = String(o.status ?? "");
                 const title = String(o.title || o.symbol_or_market || "");
                 return (
-                  <li key={String(o.id)} onClick={() => (lane.value = "STRATEGIES")}>
+                  <li key={String(o.id)} onClick={() => (tab.value = "LEDGER")}>
                     <div class="blotter-line">
                       <span class="blotter-main">
                         <strong>{String(o.strategy)}</strong> · {title}

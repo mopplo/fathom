@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
-import { fmtNum, fmtSigned } from "../lib/edge";
+import { fmtNum } from "../lib/edge";
 import {
-  binanceConn,
   boardItems,
   chain,
   commandOpen,
@@ -12,26 +11,34 @@ import {
   execState,
   filteredItems,
   fillToken,
-  lane,
   loadError,
+  marketsSub,
+  openMarket,
   overview,
-  polyConn,
   selectedChainKey,
   selectedId,
   selectedItem,
   setFillToken,
   status,
+  tab,
   tapeFilter,
+  type MarketLane,
+  type Tab,
 } from "../store";
 import { connectBinance } from "../ws/binance";
 import { connectPolymarket, type PolyClient } from "../ws/polymarket";
-import { ExecPanel } from "./ExecPanel";
-import { Overview } from "./Overview";
+import { AiEvidenceGrid } from "./desk/AiEvidenceGrid";
+import { PortfolioStrip } from "./desk/PortfolioStrip";
 import { Shell } from "./layout/Shell";
+import { OpsDrawer } from "./OpsDrawer";
+import { TodayPage } from "./pages/TodayPage";
 import { ChainView } from "./views/ChainView";
 import { CryptoView } from "./views/CryptoView";
 import { PredView } from "./views/PredView";
 import { StrategiesView } from "./views/StrategiesView";
+
+const TAB_KEYS: Record<string, Tab> = { "1": "TODAY", "2": "MARKETS", "3": "EVIDENCE", "4": "LEDGER" };
+const MARKET_LANES: MarketLane[] = ["PRED", "CRYPTO", "CHAIN"];
 
 export function Board() {
   const [, setTick] = useState(0);
@@ -39,19 +46,6 @@ export function Board() {
   const [predSort, setPredSort] = useState<"edge" | "m" | "ttl">("edge");
   const polyRef = useRef<PolyClient | null>(null);
   const [journal, setJournal] = useState<{ decisions: unknown[]; trades: unknown[] } | null>(null);
-  const [calibration, setCalibration] = useState<{
-    n: number;
-    mean_brier_ai: number | null;
-    mean_brier_market: number | null;
-    ai_beats_market: boolean | null;
-    deduped?: {
-      n: number;
-      mean_brier_ai: number | null;
-      mean_brier_market: number | null;
-      ai_beats_market: boolean | null;
-    };
-  } | null>(null);
-  const [llmRows, setLlmRows] = useState<unknown[]>([]);
   const [cryptoSym, setCryptoSym] = useState("BTCUSDT");
   const [fillForm, setFillForm] = useState({
     venue: "polymarket",
@@ -65,7 +59,7 @@ export function Board() {
   });
 
   async function refresh() {
-    // Overview/status first so the pulse bar fills before the heavier board payload.
+    // Overview/status first so the health light fills before the heavier board payload.
     const [o, s, e] = await Promise.all([
       api.overview().catch(() => null),
       api.status(),
@@ -93,15 +87,27 @@ export function Board() {
     refreshedAt.current = Date.now();
   }
 
-  async function openDrawer(id: "journal" | "calibration" | "llm" | "fill" | "keys" | "exec") {
+  async function openDrawer(id: "journal" | "fill" | "keys" | "ops") {
     drawer.value = id;
     try {
       if (id === "journal") setJournal(await api.journal());
-      if (id === "calibration") setCalibration(await api.calibration());
-      if (id === "llm") setLlmRows((await api.llm()).rows);
     } catch (e) {
       loadError.value = e instanceof Error ? e.message : String(e);
     }
+  }
+
+  function openFill() {
+    const it = selectedItem.value;
+    if (it) {
+      setFillForm((form) => ({
+        ...form,
+        market_id: it.market_id,
+        decision_id: it.decision ? String(it.decision.id) : "",
+        forecast_id: it.forecast ? String(it.forecast.id) : "",
+        price: String(displayMid(it) ?? ""),
+      }));
+    }
+    void openDrawer("fill");
   }
 
   useEffect(() => {
@@ -146,19 +152,34 @@ export function Board() {
         commandOpen.value = false;
         return;
       }
-      if (e.key === "0") lane.value = "OVERVIEW";
-      if (e.key === "1") lane.value = "PRED";
-      if (e.key === "2") lane.value = "CRYPTO";
-      if (e.key === "3") lane.value = "CHAIN";
-      if (e.key === "4") lane.value = "STRATEGIES";
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        commandOpen.value = !commandOpen.value;
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (TAB_KEYS[e.key]) tab.value = TAB_KEYS[e.key];
       if (e.key === "/") {
         e.preventDefault();
-        document.getElementById("board-search")?.focus();
+        openMarket(marketsSub.value);
+        window.setTimeout(() => document.getElementById("board-search")?.focus(), 0);
       }
       if (e.key === "?") void openDrawer("keys");
-      if (e.key === "e") void openDrawer("exec");
-      if (e.key === "f") void openDrawer("fill");
-      if (e.key === "j" || e.key === "k") {
+      if (e.key === "o") void openDrawer("ops");
+      if (e.key === "f") openFill();
+      if (gPending) {
+        if (e.key === "j") void openDrawer("journal");
+        gPending = false;
+        return;
+      }
+      if (e.key === "g") {
+        gPending = true;
+        window.setTimeout(() => {
+          gPending = false;
+        }, 600);
+        return;
+      }
+      if ((e.key === "j" || e.key === "k") && tab.value === "MARKETS" && marketsSub.value === "PRED") {
         const items = filteredItems.value;
         if (!items.length) return;
         const idx = Math.max(
@@ -168,156 +189,114 @@ export function Board() {
         const next = e.key === "j" ? Math.min(items.length - 1, idx + 1) : Math.max(0, idx - 1);
         selectedId.value = items[next].market_id;
       }
-      if (e.key === "g") {
-        gPending = true;
-        window.setTimeout(() => {
-          gPending = false;
-        }, 600);
-        return;
-      }
-      if (gPending) {
-        if (e.key === "j") void openDrawer("journal");
-        if (e.key === "c") void openDrawer("calibration");
-        if (e.key === "l") void openDrawer("llm");
-        gPending = false;
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        commandOpen.value = !commandOpen.value;
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const byLaneMap = execState.value?.by_lane ?? {};
-  const laneExec =
-    lane.value === "OVERVIEW" || lane.value === "STRATEGIES"
-      ? Object.values(byLaneMap).flat()
-      : byLaneMap[lane.value] ?? [];
   const execOrders = (execState.value?.orders ?? []).filter((o) => {
-    if (lane.value === "OVERVIEW") return true;
     const orderLane = String(o.lane || "");
-    return !orderLane || orderLane === lane.value;
+    return !orderLane || orderLane === marketsSub.value;
   });
 
   const lagMs = refreshedAt.current == null ? null : Date.now() - refreshedAt.current;
 
   return (
-    <Shell lagMs={lagMs} onKeys={() => void openDrawer("keys")}>
-      <div class="exec-strip">
-        {laneExec.length === 0 ? (
-          <span class="muted">EXEC · no controls for lane</span>
-        ) : (
-          laneExec.map((s) => (
-            <span key={s.strategy} class="exec-chip">
-              <strong>{s.strategy}</strong>
-              <span class={s.halted ? "bad" : s.mode === "live" ? "warn" : "ok"}>
-                {s.halted ? "HALTED" : s.mode.toUpperCase()}
-              </span>
-              <span>
-                pnl {fmtSigned(s.today_pnl)} / {fmtNum(s.loss_limit, 0)}
-              </span>
-            </span>
-          ))
-        )}
-        {lane.value === "PRED" || lane.value === "CRYPTO" || lane.value === "CHAIN" ? (
-          <span class="exec-chip">
-            <button
-              type="button"
-              class={tapeFilter.value === "ALL" ? "active" : ""}
-              onClick={() => {
-                tapeFilter.value = "ALL";
-              }}
-            >
-              ALL
-            </button>
-            <button
-              type="button"
-              class={tapeFilter.value === "EXEC" ? "active" : ""}
-              onClick={() => {
-                tapeFilter.value = "EXEC";
-              }}
-            >
-              EXEC
-            </button>
-          </span>
-        ) : null}
-        <button type="button" class="exec-chip" onClick={() => void openDrawer("exec")}>
-          exec panel
-        </button>
-      </div>
+    <Shell
+      lagMs={lagMs}
+      onKeys={() => void openDrawer("keys")}
+      onOps={() => void openDrawer("ops")}
+    >
+      {tab.value === "TODAY" ? (
+        <div class="page">
+          <TodayPage />
+        </div>
+      ) : null}
 
-      <div class="main">
-        {lane.value === "STRATEGIES" ? (
-          <div style={{ gridColumn: "1 / -1", overflow: "auto" }}>
-            <StrategiesView />
+      {tab.value === "MARKETS" ? (
+        <div class="markets">
+          <div class="subbar">
+            <nav class="subtabs" aria-label="market lanes">
+              {MARKET_LANES.map((l) => (
+                <button
+                  type="button"
+                  key={l}
+                  class={marketsSub.value === l ? "active" : ""}
+                  onClick={() => (marketsSub.value = l)}
+                >
+                  {l}
+                </button>
+              ))}
+            </nav>
+            {marketsSub.value !== "CHAIN" ? (
+              <div class="subtabs" aria-label="tape filter">
+                {(["ALL", "EXEC"] as const).map((f) => (
+                  <button
+                    type="button"
+                    key={f}
+                    class={tapeFilter.value === f ? "active" : ""}
+                    onClick={() => (tapeFilter.value = f)}
+                  >
+                    {f === "ALL" ? "Markets" : "Our orders"}
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
-        ) : null}
-
-        {lane.value === "OVERVIEW" ? (
-          <div style={{ gridColumn: "1 / -1", overflow: "auto", minHeight: 0 }}>
-            <Overview
-              overview={overview.value}
-              boardItems={boardItems.value}
-              chain={chain.value}
-              execState={execState.value}
-            />
+          <div class="main">
+            {marketsSub.value === "PRED" ? (
+              <PredView
+                predSort={predSort}
+                setPredSort={setPredSort}
+                execOrders={execOrders}
+                onFill={openFill}
+              />
+            ) : null}
+            {marketsSub.value === "CRYPTO" ? (
+              <CryptoView symbol={cryptoSym} setSymbol={setCryptoSym} execOrders={execOrders} />
+            ) : null}
+            {marketsSub.value === "CHAIN" ? <ChainView /> : null}
           </div>
-        ) : null}
+        </div>
+      ) : null}
 
-        {lane.value === "PRED" ? (
-          <PredView
-            predSort={predSort}
-            setPredSort={setPredSort}
-            execOrders={execOrders}
-            onFill={() => {
-              const it = selectedItem.value;
-              if (it) {
-                setFillForm((form) => ({
-                  ...form,
-                  market_id: it.market_id,
-                  decision_id: it.decision ? String(it.decision.id) : "",
-                  forecast_id: it.forecast ? String(it.forecast.id) : "",
-                  price: String(displayMid(it) ?? ""),
-                }));
-              }
-              void openDrawer("fill");
-            }}
-          />
-        ) : null}
+      {tab.value === "EVIDENCE" ? (
+        <div class="page">
+          <div class="overview">
+            <AiEvidenceGrid overview={overview.value} chain={chain.value} />
+          </div>
+        </div>
+      ) : null}
 
-        {lane.value === "CRYPTO" ? (
-          <CryptoView symbol={cryptoSym} setSymbol={setCryptoSym} execOrders={execOrders} />
-        ) : null}
-
-        {lane.value === "CHAIN" ? <ChainView /> : null}
-      </div>
+      {tab.value === "LEDGER" ? (
+        <div class="page">
+          <div class="overview">
+            <PortfolioStrip overview={overview.value} execState={execState.value} />
+          </div>
+          <StrategiesView />
+        </div>
+      ) : null}
 
       {drawer.value ? (
         <div class="drawer-backdrop" onClick={() => (drawer.value = null)}>
           <div class="drawer" onClick={(e) => e.stopPropagation()}>
+            {drawer.value === "ops" ? <OpsDrawer onRefresh={() => void refresh()} /> : null}
             {drawer.value === "keys" ? (
               <>
                 <h2>Keymap</h2>
                 <div class="keymap prose">
                   <div>
-                    <code>0</code> overview · <code>1</code>/<code>2</code>/<code>3</code> lanes ·{" "}
-                    <code>4</code> strategies
+                    <code>1</code> today · <code>2</code> markets · <code>3</code> evidence ·{" "}
+                    <code>4</code> ledger
                   </div>
                   <div>
-                    <code>j</code>/<code>k</code> move · <code>e</code> exec · <code>f</code> fill
+                    <code>o</code> ops · <code>f</code> log fill · <code>g j</code> journal
                   </div>
                   <div>
-                    <code>g j</code> journal · <code>g c</code> calibration · <code>g l</code> llm
+                    <code>/</code> search markets · <code>j</code>/<code>k</code> move ·{" "}
+                    <code>⌘K</code> command
                   </div>
                 </div>
-              </>
-            ) : null}
-            {drawer.value === "exec" ? (
-              <>
-                <h2>Execution</h2>
-                <ExecPanel execState={execState.value} onRefresh={() => void refresh()} />
               </>
             ) : null}
             {drawer.value === "journal" ? (
@@ -365,51 +344,6 @@ export function Board() {
                           <td>
                             {row.pnl_usd == null ? "—" : fmtNum(Number(row.pnl_usd), 2)}
                           </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </>
-            ) : null}
-            {drawer.value === "calibration" ? (
-              <>
-                <h2>Calibration</h2>
-                <div class="kv">
-                  <span>n</span>
-                  <span>{calibration?.n ?? 0}</span>
-                  <span>brier_ai</span>
-                  <span>{fmtNum(calibration?.mean_brier_ai, 4)}</span>
-                  <span>brier_mkt</span>
-                  <span>{fmtNum(calibration?.mean_brier_market, 4)}</span>
-                  <span>n_deduped</span>
-                  <span>{calibration?.deduped?.n ?? 0}</span>
-                  <span>brier_ai_deduped</span>
-                  <span>{fmtNum(calibration?.deduped?.mean_brier_ai ?? null, 4)}</span>
-                  <span>brier_mkt_deduped</span>
-                  <span>{fmtNum(calibration?.deduped?.mean_brier_market ?? null, 4)}</span>
-                </div>
-              </>
-            ) : null}
-            {drawer.value === "llm" ? (
-              <>
-                <h2>LLM spend</h2>
-                <table>
-                  <thead>
-                    <tr>
-                      <th>date</th>
-                      <th>cost</th>
-                      <th>calls</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {llmRows.map((r) => {
-                      const row = r as Record<string, unknown>;
-                      return (
-                        <tr key={String(row.usage_date)}>
-                          <td>{String(row.usage_date)}</td>
-                          <td>${fmtNum(Number(row.cost_usd), 4)}</td>
-                          <td>{String(row.calls)}</td>
                         </tr>
                       );
                     })}
@@ -503,15 +437,14 @@ export function Board() {
         <div class="cmd-backdrop" onClick={() => (commandOpen.value = false)}>
           <div class="cmd" onClick={(e) => e.stopPropagation()}>
             <h2>Command</h2>
-            <div class="group">LANES</div>
+            <div class="group">PAGES</div>
             <ul>
               {(
                 [
-                  ["Overview", "0", () => (lane.value = "OVERVIEW")],
-                  ["PRED", "1", () => (lane.value = "PRED")],
-                  ["CRYPTO", "2", () => (lane.value = "CRYPTO")],
-                  ["CHAIN", "3", () => (lane.value = "CHAIN")],
-                  ["Strategies", "4", () => (lane.value = "STRATEGIES")],
+                  ["Today", "1", () => (tab.value = "TODAY")],
+                  ["Markets", "2", () => (tab.value = "MARKETS")],
+                  ["Evidence", "3", () => (tab.value = "EVIDENCE")],
+                  ["Ledger", "4", () => (tab.value = "LEDGER")],
                 ] as const
               ).map(([label, key, fn]) => (
                 <li
@@ -530,9 +463,9 @@ export function Board() {
             <ul>
               {(
                 [
-                  ["Exec", "e", () => void openDrawer("exec")],
+                  ["Ops", "o", () => void openDrawer("ops")],
                   ["Journal", "g j", () => void openDrawer("journal")],
-                  ["Fill", "f", () => void openDrawer("fill")],
+                  ["Log fill", "f", openFill],
                 ] as const
               ).map(([label, key, fn]) => (
                 <li

@@ -170,6 +170,7 @@ export type PromotionRow = {
   limit_drawdown_pct: number;
   edge_ok: boolean;
   stage: "LIVE" | "READY" | "PAPER" | "RESEARCH";
+  last_activity_at: string | null;
 };
 
 export type OverviewResponse = {

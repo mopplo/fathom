@@ -1,6 +1,6 @@
 import type { ChainResponse, OverviewResponse } from "../../api";
 import { fmtNum, fmtSigned } from "../../lib/edge";
-import { lane, selectedChainKey, selectedId } from "../../store";
+import { openMarket, selectedChainKey, selectedId, tab } from "../../store";
 import { EmptyState } from "../EmptyState";
 
 function pct(v: number | null | undefined, digits = 1): string {
@@ -39,9 +39,7 @@ export function AiEvidenceGrid({
       <section class="ov-card">
         <div class="section-h-bar">
           <span>PRED · AI VS MARKET BRIER</span>
-          <button type="button" class="link-btn" onClick={() => (lane.value = "PRED")}>
-            1 PRED
-          </button>
+          <button type="button" class="link-btn" onClick={() => (openMarket("PRED"))}>Markets</button>
         </div>
         <div class="evidence-kv">
           <div>
@@ -120,7 +118,7 @@ export function AiEvidenceGrid({
                 key={item.market_id}
                 onClick={() => {
                   selectedId.value = item.market_id;
-                  lane.value = "PRED";
+                  openMarket("PRED");
                 }}
               >
                 <div class="q">{item.question}</div>
@@ -137,9 +135,7 @@ export function AiEvidenceGrid({
       <section class="ov-card">
         <div class="section-h-bar">
           <span>CRYPTO · VS BUY &amp; HOLD</span>
-          <button type="button" class="link-btn" onClick={() => (lane.value = "CRYPTO")}>
-            2 CRYPTO
-          </button>
+          <button type="button" class="link-btn" onClick={() => (openMarket("CRYPTO"))}>Markets</button>
         </div>
         {cryptoRows.length === 0 ? (
           <EmptyState title="No CRYPTO controls" reason={overview?.empty_reasons.CRYPTO} />
@@ -156,7 +152,7 @@ export function AiEvidenceGrid({
             </thead>
             <tbody>
               {cryptoRows.map((r) => (
-                <tr key={r.strategy} onClick={() => (lane.value = "STRATEGIES")}>
+                <tr key={r.strategy} onClick={() => (tab.value = "LEDGER")}>
                   <td>{r.strategy.replace(/_paper$/, "")}</td>
                   <td class={`num ${(r.pnl ?? 0) >= 0 ? "ok" : "bad"}`}>
                     {r.pnl == null ? "—" : fmtSigned(r.pnl, 2)}
@@ -186,9 +182,7 @@ export function AiEvidenceGrid({
       <section class="ov-card">
         <div class="section-h-bar">
           <span>CHAIN · 7D FORWARD RETURNS</span>
-          <button type="button" class="link-btn" onClick={() => (lane.value = "CHAIN")}>
-            3 CHAIN
-          </button>
+          <button type="button" class="link-btn" onClick={() => (openMarket("CHAIN"))}>Markets</button>
         </div>
         {chainRows.length === 0 ? (
           <EmptyState title="No CHAIN signals (7d)" reason={overview?.empty_reasons.CHAIN} />
@@ -206,7 +200,7 @@ export function AiEvidenceGrid({
               </thead>
               <tbody>
                 {chainRows.map((row) => (
-                  <tr key={row.kind} onClick={() => (lane.value = "CHAIN")}>
+                  <tr key={row.kind} onClick={() => (openMarket("CHAIN"))}>
                     <td>{row.kind}</td>
                     <td class="num">{row.total}</td>
                     {(["1h", "4h", "24h"] as const).map((h) => {
@@ -264,7 +258,7 @@ export function AiEvidenceGrid({
                 key={String(s.id)}
                 onClick={() => {
                   selectedChainKey.value = `${s.chain_id}:${s.pair_address}`;
-                  lane.value = "CHAIN";
+                  openMarket("CHAIN");
                 }}
               >
                 <div class="meta">

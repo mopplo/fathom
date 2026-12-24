@@ -8,6 +8,7 @@ import {
   groupCalibrationByVersion,
   enrichOpenPositions,
   laneForVenue,
+  lastActivityByStrategy,
   liveEdge,
   parseClobTokenIds,
   summarizeChainSignals,
@@ -25,6 +26,23 @@ describe("board helpers", () => {
     assert.equal(laneForVenue("polymarket"), "PRED");
     assert.equal(laneForVenue("cex"), "CRYPTO");
     assert.equal(laneForVenue("other"), "CHAIN");
+  });
+
+  it("tracks the newest activity per strategy, using forecasts for forecast-only ones", () => {
+    const out = lastActivityByStrategy(
+      [
+        { strategy: "cex_ma_paper", created_at: "2026-12-20T00:00:00Z" },
+        { strategy: "cex_ma_paper", created_at: "2026-12-22T00:00:00Z" },
+        { strategy: "pred_edge_paper", created_at: "2026-12-21T00:00:00Z" },
+        { strategy: "", created_at: "2026-12-23T00:00:00Z" },
+      ],
+      "2026-12-23T06:00:00Z",
+    );
+    assert.equal(out.get("cex_ma_paper"), "2026-12-22T00:00:00Z");
+    assert.equal(out.get("pred_edge_paper"), "2026-12-21T00:00:00Z");
+    assert.equal(out.get("polymarket_prob"), "2026-12-23T06:00:00Z");
+    assert.equal(out.get("crypto_tsmom_daily"), undefined);
+    assert.equal(lastActivityByStrategy([], null).size, 0);
   });
 
   it("computes live edge", () => {

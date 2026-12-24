@@ -79,8 +79,10 @@ Fathom's board is an Operate surface: a dense institutional terminal. The mark i
 
 ## Layout
 
-- Full viewport: top bar, system pulse, execution strip, main, status.
-- Main: watchlist, tape, inspector. Overview is the multi-panel home.
+- Full viewport: top bar, main, status. Nothing else stacks above the content.
+- Top bar: brand, four pages (Today, Markets, Evidence, Ledger), market search, health light, execution mode. The health light names the worst job and opens the ops drawer (pipeline, funnel, LLM spend, exec controls).
+- Pages are organized by job, not by market. Today answers "anything need me?" with three plain-English verdict lines, the strategy stage table, positions and fills. Markets holds the PRED / CRYPTO / CHAIN watchlist, tape and inspector as sub-tabs. Evidence holds calibration and backtest proof. Ledger holds money and orders.
+- Every headline number sits next to a sentence that says what it means.
 - Sticky tape headers. Columns sort in place.
 
 ## Elevation
@@ -94,14 +96,15 @@ Fathom's board is an Operate surface: a dense institutional terminal. The mark i
 
 ## Components
 
-- Lane tabs, execution chips, tape rows, inspector key-value grid, cumulative depth, SVG sparklines.
-- Command palette groups lanes and tools and shows the key.
+- Page tabs, market sub-tabs, verdict rows, stage chips (Collecting / No edge / Edge, waiting / Live / Idle), tape rows, inspector key-value grid, cumulative depth, SVG sparklines.
+- Command palette groups pages and tools and shows the key.
 - Status bar includes feed state and milliseconds since the last successful refresh.
 - Empty states keep the reason string from `/api/overview`.
 
 ## Do's and Don'ts
 
 - Do keep terminal density and monospace numerics.
-- Do show pipeline health permanently.
+- Do show pipeline health permanently, as the top-bar health light.
+- Don't put raw counters or heartbeats on Today; they live in the ops drawer.
 - Don't introduce a second typeface, purple themes, gradient text, or card stacks.
 - Don't leave CHAIN as a silent placeholder once DexScreener is wired.

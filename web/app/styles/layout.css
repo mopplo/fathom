@@ -1,11 +1,59 @@
 .board {
   display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
-  height: 100%;
-  min-height: 100vh;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  height: 100vh;
   background: var(--bg);
 }
-.board-v4 { grid-template-rows: auto auto auto 1fr auto; }
+.page {
+  min-height: 0;
+  overflow: auto;
+  background: var(--inset);
+}
+.markets {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+}
+.subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.35rem 0.8rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.subtabs { display: inline-flex; gap: 0.2rem; }
+.subtabs button {
+  font-family: var(--mono);
+  font-size: var(--text-label);
+  letter-spacing: 0.04em;
+  padding: 0.2rem 0.55rem;
+  background: transparent;
+  border-color: transparent;
+  color: var(--muted);
+}
+.subtabs button.active {
+  color: var(--fg);
+  border-color: var(--line-strong);
+  background: var(--panel-2);
+}
+.health-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-family: var(--mono);
+  font-size: var(--text-label);
+  padding: 0.2rem 0.55rem;
+  background: var(--panel-2);
+}
+.health-btn.tone-ok { color: var(--fg); }
+.lanes kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+.lanes button.active kbd { color: var(--accent); }
 
 .topbar {
   display: flex;
@@ -72,6 +120,7 @@
 }
 @media (max-width: 1024px) {
   .board { height: auto; min-height: 100vh; }
+  .page { overflow: visible; }
   .overview { grid-template-columns: 1fr; }
   .main { grid-template-columns: 1fr; }
 }

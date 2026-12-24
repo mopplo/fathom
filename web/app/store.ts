@@ -9,9 +9,10 @@ import type {
 } from "./api";
 import { liveEdge } from "./lib/edge";
 
-export type Lane = "OVERVIEW" | "PRED" | "CRYPTO" | "CHAIN" | "STRATEGIES";
+export type Tab = "TODAY" | "MARKETS" | "EVIDENCE" | "LEDGER";
+export type MarketLane = "PRED" | "CRYPTO" | "CHAIN";
 export type ConnState = "LIVE" | "RECONNECTING" | "STALE" | "OFF";
-export type DrawerId = "journal" | "calibration" | "llm" | "fill" | "keys" | "exec" | null;
+export type DrawerId = "journal" | "fill" | "keys" | "ops" | null;
 export type TapeFilter = "ALL" | "EXEC";
 
 export type LiveQuote = {
@@ -23,7 +24,13 @@ export type LiveQuote = {
   flashUntil: number;
 };
 
-export const lane = signal<Lane>("OVERVIEW");
+export const tab = signal<Tab>("TODAY");
+export const marketsSub = signal<MarketLane>("PRED");
+
+export function openMarket(sub: MarketLane) {
+  marketsSub.value = sub;
+  tab.value = "MARKETS";
+}
 export const query = signal("");
 export const selectedId = signal<string | null>(null);
 export const selectedChainKey = signal<string | null>(null);
