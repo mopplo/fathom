@@ -36,6 +36,37 @@ def test_replay_hides_future_quotes_and_bars():
     assert data.quote("binance:BTCUSDT") is None
 
 
+def test_replay_closes_handles_unsorted_bars_and_limits():
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    bars = _daily([1, 2, 3, 4, 5], start)
+    data = ReplayMarketData(bars={("BTCUSDT", "1d"): list(reversed(bars))})
+    day = timedelta(days=1)
+    assert data.closes("BTCUSDT", "1d", 2, start + 3 * day) == [2, 3]
+    assert data.closes("BTCUSDT", "1d", 10, start + 3 * day - timedelta(seconds=1)) == [1, 2]
+    assert data.closes("BTCUSDT", "1d", 10, start) == []
+    assert data.closes("BTCUSDT", "1d", 3, start + 10 * day) == [3, 4, 5]
+    assert data.closes("ETHUSDT", "1d", 3, start + 10 * day) == []
+
+
+def test_replay_closes_is_fast_on_long_hourly_history():
+    import time
+
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    bars = [
+        Bar(
+            open_time=start + timedelta(hours=i),
+            close_time=start + timedelta(hours=i + 1),
+            close=float(i),
+        )
+        for i in range(20_000)
+    ]
+    data = ReplayMarketData(bars={("BTCUSDT", "1h"): bars})
+    began = time.perf_counter()
+    for i in range(0, 20_000, 2):
+        data.closes("BTCUSDT", "1h", 55, start + timedelta(hours=i))
+    assert time.perf_counter() - began < 1.0
+
+
 def test_cex_ma_backtest_matches_hand_calc():
     """fast=2 slow=5. Cross up on the first 20, cross down on the 5.
 
