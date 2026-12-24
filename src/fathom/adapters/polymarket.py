@@ -7,6 +7,7 @@ from typing import Any
 
 import httpx
 
+from fathom.adapters.categories import classify_market
 from fathom.core.config import Settings, get_settings
 from fathom.core.models import Market, MarketSnapshot, OrderBook, Resolution
 
@@ -352,7 +353,7 @@ class PolymarketAdapter:
             market_id=market_id,
             slug=row.get("slug"),
             question=str(row.get("question") or row.get("title") or market_id),
-            category=row.get("category") or row.get("groupItemTitle"),
+            category=classify_market(row),
             end_time=_parse_dt(row.get("endDate") or row.get("endDateIso")),
             raw=row,
         )

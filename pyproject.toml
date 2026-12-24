@@ -29,6 +29,7 @@ fathom-settle = "fathom.jobs.settle:main"
 fathom-rebuild-positions = "fathom.ledger.positions:main"
 fathom-backtest = "fathom.backtest.cli:main"
 fathom-history = "fathom.history.collect:main"
+fathom-recategorize = "fathom.jobs.recategorize:main"
 
 [build-system]
 requires = ["hatchling"]
