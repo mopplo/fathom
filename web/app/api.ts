@@ -251,12 +251,15 @@ export type OverviewResponse = {
       total: number;
       n_1h: number;
       mean_ret_1h: number | null;
+      median_ret_1h?: number | null;
       win_rate_1h: number | null;
       n_4h: number;
       mean_ret_4h: number | null;
+      median_ret_4h?: number | null;
       win_rate_4h: number | null;
       n_24h: number;
       mean_ret_24h: number | null;
+      median_ret_24h?: number | null;
       win_rate_24h: number | null;
     }>;
   };

@@ -142,34 +142,63 @@ export function AiEvidenceGrid({
         {chainRows.length === 0 ? (
           <EmptyState title="No CHAIN signals (7d)" reason={overview?.empty_reasons.CHAIN} />
         ) : (
-          <table class="desk-table">
-            <thead>
-              <tr>
-                <th>signal</th>
-                <th class="num">7d</th>
-                <th class="num">+1h</th>
-                <th class="num">+4h</th>
-                <th class="num">win 4h</th>
-              </tr>
-            </thead>
-            <tbody>
-              {chainRows.map((row) => (
-                <tr key={row.kind} onClick={() => (lane.value = "CHAIN")}>
-                  <td>{row.kind}</td>
-                  <td class="num">{row.total}</td>
-                  <td class={`num ${(row.mean_ret_1h ?? 0) >= 0 ? "ok" : "bad"}`}>
-                    {row.n_1h > 0 ? pct(row.mean_ret_1h) : "wait"}
-                  </td>
-                  <td class={`num ${(row.mean_ret_4h ?? 0) >= 0 ? "ok" : "bad"}`}>
-                    {row.n_4h > 0 ? pct(row.mean_ret_4h) : "wait"}
-                  </td>
-                  <td class="num">
-                    {row.win_rate_4h != null ? `${Math.round(row.win_rate_4h * 100)}%` : "—"}
-                  </td>
+          <>
+            <table class="desk-table">
+              <thead>
+                <tr>
+                  <th>signal</th>
+                  <th class="num">7d</th>
+                  <th class="num">+1h</th>
+                  <th class="num">+4h</th>
+                  <th class="num">+24h</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {chainRows.map((row) => (
+                  <tr key={row.kind} onClick={() => (lane.value = "CHAIN")}>
+                    <td>{row.kind}</td>
+                    <td class="num">{row.total}</td>
+                    {(
+                      [
+                        [row.n_1h, row.median_ret_1h, row.mean_ret_1h, row.win_rate_1h],
+                        [row.n_4h, row.median_ret_4h, row.mean_ret_4h, row.win_rate_4h],
+                        [row.n_24h, row.median_ret_24h, row.mean_ret_24h, row.win_rate_24h],
+                      ] as const
+                    ).map(([n, med, mean, win], idx) => {
+                      const v = med ?? mean;
+                      return (
+                        <td
+                          key={idx}
+                          class={`num ${n === 0 ? "muted" : (v ?? 0) >= 0 ? "ok" : "bad"}`}
+                          title={
+                            n > 0
+                              ? `n=${n} · median ${pct(med)} · mean ${pct(mean)} · win ${
+                                  win != null ? Math.round(win * 100) : "—"
+                                }%`
+                              : "awaiting horizon"
+                          }
+                        >
+                          {n > 0 ? (
+                            <>
+                              {pct(v)}
+                              <span class="muted cell-sub">
+                                {win != null ? `${Math.round(win * 100)}%` : ""}
+                              </span>
+                            </>
+                          ) : (
+                            "wait"
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div class="meta" style={{ marginTop: "0.35rem" }}>
+              median return · win rate · gross of DEX fees and slippage; delisted pairs drop out
+            </div>
+          </>
         )}
         {liveSignals.length > 0 ? (
           <ul class="ov-list compact" style={{ marginTop: "0.35rem" }}>

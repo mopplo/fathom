@@ -343,14 +343,22 @@ export type ChainKindSummary = {
   total: number;
   n_1h: number;
   mean_ret_1h: number | null;
+  median_ret_1h: number | null;
   win_rate_1h: number | null;
   n_4h: number;
   mean_ret_4h: number | null;
+  median_ret_4h: number | null;
   win_rate_4h: number | null;
   n_24h: number;
   mean_ret_24h: number | null;
+  median_ret_24h: number | null;
   win_rate_24h: number | null;
 };
+
+function median(sorted: number[]): number {
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
 
 export function summarizeChainSignals(rows: Array<Record<string, unknown>>): ChainKindSummary[] {
   const buckets = new Map<string, Array<Record<string, unknown>>>();
@@ -368,10 +376,11 @@ export function summarizeChainSignals(rows: Array<Record<string, unknown>>): Cha
       const v = Number(x[col]);
       if (Number.isFinite(v)) vals.push(v);
     }
-    if (!vals.length) return { n: 0, mean: null, win: null };
+    if (!vals.length) return { n: 0, mean: null, median: null, win: null };
     return {
       n: vals.length,
       mean: vals.reduce((a, b) => a + b, 0) / vals.length,
+      median: median([...vals].sort((a, b) => a - b)),
       win: vals.filter((v) => v > 0).length / vals.length,
     };
   };
@@ -386,12 +395,15 @@ export function summarizeChainSignals(rows: Array<Record<string, unknown>>): Cha
       total: items.length,
       n_1h: h1.n,
       mean_ret_1h: h1.mean,
+      median_ret_1h: h1.median,
       win_rate_1h: h1.win,
       n_4h: h4.n,
       mean_ret_4h: h4.mean,
+      median_ret_4h: h4.median,
       win_rate_4h: h4.win,
       n_24h: h24.n,
       mean_ret_24h: h24.mean,
+      median_ret_24h: h24.median,
       win_rate_24h: h24.win,
     });
   }

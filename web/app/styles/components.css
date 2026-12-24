@@ -355,6 +355,10 @@
 .desk-table td.num {
   text-align: right;
 }
+.cell-sub {
+  display: block;
+  font-size: 10px;
+}
 .ov-list.compact li {
   padding: 0.32rem 0;
 }

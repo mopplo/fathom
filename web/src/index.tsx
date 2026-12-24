@@ -198,7 +198,7 @@ app.get("/api/crypto", async (c) => {
       .select("*, exec_orders(side,symbol_or_market,lane,strategy,mode)")
       .order("created_at", { ascending: false })
       .limit(50),
-    db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(500),
+    recentSnapshots(db, 500),
   ]);
   const positions =
     (execPositions ?? []).length > 0
@@ -286,6 +286,59 @@ async function latestJob(
   return (data?.[0] as JobRunRow | undefined) ?? null;
 }
 
+/** Newest `limit` equity snapshots, returned oldest-first for charting. */
+async function recentSnapshots(
+  db: ReturnType<typeof supabase>,
+  limit: number,
+  strategy?: string,
+): Promise<{ data: Record<string, unknown>[]; error: string | null }> {
+  let query = db.from("equity_snapshots").select("*").order("ts", { ascending: false }).limit(limit);
+  if (strategy) query = query.eq("strategy", strategy);
+  const { data, error } = await query;
+  return { data: [...(data ?? [])].reverse(), error: error?.message ?? null };
+}
+
+async function fetchChainReturns(
+  db: ReturnType<typeof supabase>,
+  sinceIso: string,
+): Promise<Record<string, unknown>[]> {
+  const pageSize = 1000;
+  const rows: Record<string, unknown>[] = [];
+  for (let from = 0; from < 20_000; from += pageSize) {
+    const { data, error } = await db
+      .from("chain_signals")
+      .select("kind,ret_1h,ret_4h,ret_24h")
+      .gte("created_at", sinceIso)
+      .order("id", { ascending: false })
+      .range(from, from + pageSize - 1);
+    if (error || !data) break;
+    rows.push(...data);
+    if (data.length < pageSize) break;
+  }
+  return rows;
+}
+
+async function fetchBinancePrices(symbols: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!symbols.length) return out;
+  try {
+    const res = await fetch(
+      `https://data-api.binance.vision/api/v3/ticker/price?symbols=${encodeURIComponent(
+        JSON.stringify(symbols),
+      )}`,
+    );
+    if (!res.ok) return out;
+    const data = (await res.json()) as { symbol: string; price: string }[];
+    for (const row of data) {
+      const px = Number(row.price);
+      if (Number.isFinite(px) && px > 0) out.set(row.symbol, px);
+    }
+  } catch {
+    // Fall back to cost basis when Binance is unreachable from the edge.
+  }
+  return out;
+}
+
 app.get("/api/overview", async (c) => {
   const db = supabase(c.env);
   const todayStart = new Date();
@@ -316,7 +369,7 @@ app.get("/api/overview", async (c) => {
     { data: recentCandidates },
     { data: recentForecasts },
     { data: backtestRuns },
-    { data: chainSignals7d },
+    chainSignals7d,
   ] = await Promise.all([
     // Per-name latest — exec ticks every ~1m and would drown scan/settle in a global LIMIT 40.
     latestJob(db, "scan"),
@@ -336,7 +389,7 @@ app.get("/api/overview", async (c) => {
     db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
     db.from("exec_controls").select("*").order("strategy"),
     db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
-    db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(800),
+    recentSnapshots(db, 1500),
     db.from("markets").select("market_id,question,category").limit(600),
     db
       .from("candidates")
@@ -354,12 +407,7 @@ app.get("/api/overview", async (c) => {
       .select("id,strategy,strategy_version,report,created_at")
       .order("id", { ascending: false })
       .limit(30),
-    db
-      .from("chain_signals")
-      .select("*")
-      .gte("created_at", sevenDaysIso)
-      .order("created_at", { ascending: false })
-      .limit(1000),
+    fetchChainReturns(db, sevenDaysIso),
   ]);
 
   const lastExec = lastExecLive ?? lastExecPaper ?? lastCexPaper;
@@ -507,19 +555,35 @@ app.get("/api/overview", async (c) => {
   }
   const equitySeries = { ALL: allPoints, ...equityByStrategy };
 
-  // Infer latest crypto marks when a single open spot position exists on a strategy
-  const cryptoMarks = new Map<string, number>();
-  for (const p of positions ?? []) {
-    if (String(p.lane) !== "CRYPTO" || !(Number(p.qty ?? 0) > 0)) continue;
-    const st = String(p.strategy ?? "");
-    const openSameStrat = (positions ?? []).filter(
-      (x) => String(x.strategy ?? "") === st && Number(x.qty ?? 0) > 0,
-    );
-    const snapPts = (snapshots ?? []).filter((s) => String(s.strategy ?? "") === st);
-    const lastSnap = snapPts.length ? snapPts[snapPts.length - 1] : null;
-    if (openSameStrat.length === 1 && lastSnap && Number(lastSnap.mtm_value ?? 0) > 0) {
-      cryptoMarks.set(String(p.symbol_or_market), Number(lastSnap.mtm_value) / Number(p.qty));
-    }
+  const openRows = (positions ?? []).filter((p) => Number(p.qty ?? 0) > 0);
+  const openPredIds = [
+    ...new Set(
+      openRows.filter((p) => String(p.lane) === "PRED").map((p) => String(p.symbol_or_market)),
+    ),
+  ];
+  const openCryptoSymbols = [
+    ...new Set(
+      openRows.filter((p) => String(p.lane) === "CRYPTO").map((p) => String(p.symbol_or_market)),
+    ),
+  ];
+  const [cryptoMarks, openPredCands] = await Promise.all([
+    fetchBinancePrices(openCryptoSymbols),
+    openPredIds.length
+      ? db
+          .from("candidates")
+          .select("market_id,question,yes_price,created_at")
+          .in("market_id", openPredIds)
+          .order("created_at", { ascending: false })
+          .limit(200)
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+  ]);
+  const seenOpenPred = new Set<string>();
+  for (const cand of openPredCands.data ?? []) {
+    const mid = String(cand.market_id ?? "");
+    if (!mid || seenOpenPred.has(mid)) continue;
+    seenOpenPred.add(mid);
+    if (cand.yes_price != null) predYesPrices.set(mid, Number(cand.yes_price));
+    if (cand.question && !marketQuestions.has(mid)) marketQuestions.set(mid, String(cand.question));
   }
 
   const openPositions = enrichOpenPositions({
@@ -581,7 +645,8 @@ app.get("/api/overview", async (c) => {
       status: lastExec?.status ?? null,
       at: lastExec?.finished_at || lastExec?.started_at || null,
       age_min: execMin,
-      health: jobHealth(lastExec?.status, execMin, 5),
+      // Fly ticks each strategy on its cadence (hourly for cex_ma / pred_edge).
+      health: jobHealth(lastExec?.status, execMin, 75),
       detail: lastExec?.detail ?? null,
       error: lastExec?.error ?? null,
     },
@@ -739,7 +804,7 @@ app.get("/api/exec", async (c) => {
       db.from("exec_controls").select("*").order("strategy"),
       db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
       db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(50),
-      db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(1000),
+      recentSnapshots(db, 1500),
     ]);
 
   const { equityByStrategy, todayPnlByStrategy, summaryByStrategy } = summarizeStrategyEquity({
@@ -847,11 +912,9 @@ app.get("/api/strategies", async (c) => {
 app.get("/api/equity", async (c) => {
   const strategy = c.req.query("strategy") ?? "";
   const db = supabase(c.env);
-  let query = db.from("equity_snapshots").select("*").order("ts", { ascending: true }).limit(500);
-  if (strategy) query = query.eq("strategy", strategy);
-  const { data, error } = await query;
-  if (error) return c.json({ points: [], error: error.message });
-  return c.json({ points: data ?? [] });
+  const { data, error } = await recentSnapshots(db, 500, strategy || undefined);
+  if (error) return c.json({ points: [], error });
+  return c.json({ points: data });
 });
 
 app.get("/api/orders", async (c) => {

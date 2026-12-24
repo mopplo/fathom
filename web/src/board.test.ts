@@ -200,6 +200,16 @@ describe("board helpers", () => {
     assert.equal(chain[0].n_4h, 2);
     assert.ok(Math.abs((chain[0].mean_ret_4h ?? 0) - 0.04) < 1e-9);
     assert.equal(chain[0].win_rate_4h, 0.5);
+    assert.ok(Math.abs((chain[0].median_ret_4h ?? 0) - 0.04) < 1e-9);
+    assert.equal(chain[0].median_ret_24h, -0.1);
+
+    const skewed = summarizeChainSignals([
+      { kind: "new_pool", ret_24h: -0.2 },
+      { kind: "new_pool", ret_24h: -0.1 },
+      { kind: "new_pool", ret_24h: 3.0 },
+    ]);
+    assert.equal(skewed[0].median_ret_24h, -0.1);
+    assert.ok((skewed[0].mean_ret_24h ?? 0) > 0.8);
 
     const alerts = buildDeskAlerts({
       controls: [
