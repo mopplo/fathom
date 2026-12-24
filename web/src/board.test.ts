@@ -229,6 +229,42 @@ describe("board helpers", () => {
     assert.equal(skewed[0].median_ret_24h, -0.1);
     assert.ok((skewed[0].mean_ret_24h ?? 0) > 0.8);
 
+    const net = summarizeChainSignals(
+      [
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: 0.05 },
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: 0.03 },
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: 0.01 },
+        // matured long ago and never evaluated: the pair vanished
+        { kind: "a", created_at: "2026-12-20T00:00:00Z", ret_24h: null },
+        // too young to evaluate yet: must not count as missing
+        { kind: "a", created_at: "2026-12-23T23:00:00Z", ret_24h: null },
+      ],
+      { now: Date.parse("2026-12-24T00:00:00Z"), roundTripCost: 0.02 },
+    );
+    const cell = net[0].cells["24h"];
+    assert.equal(cell.n, 3);
+    assert.equal(cell.missing, 1);
+    assert.ok(Math.abs(cell.missing_rate - 0.25) < 1e-9);
+    assert.ok(Math.abs((cell.net_median ?? 0) - 0.01) < 1e-9);
+    assert.ok(Math.abs((cell.net_win_rate ?? 0) - 2 / 3) < 1e-9);
+    // 3 observed (net +0.03, +0.01, -0.01) plus one vanished pair counted as -100%
+    assert.ok(Math.abs(cell.conservative_net_median ?? 1) < 1e-9);
+    assert.equal(cell.significant, false);
+
+    const strong = summarizeChainSignals(
+      [
+        ...Array.from({ length: 40 }, () => ({ kind: "up", ret_1h: 0.08 })),
+        ...Array.from({ length: 40 }, () => ({ kind: "flat", ret_1h: 0.001 })),
+        ...Array.from({ length: 40 }, (_, i) => ({ kind: "noise", ret_1h: i % 2 ? 0.05 : -0.05 })),
+      ],
+      { now: Date.parse("2026-12-24T00:00:00Z"), roundTripCost: 0.02 },
+    );
+    const byKind = Object.fromEntries(strong.map((s) => [s.kind, s.cells["1h"]]));
+    assert.equal(byKind.up.significant, true);
+    assert.equal(byKind.flat.significant, false);
+    assert.equal(byKind.noise.significant, false);
+    assert.ok(byKind.up.net_median_ci && byKind.up.net_median_ci[0] > 0);
+
     const alerts = buildDeskAlerts({
       controls: [
         {

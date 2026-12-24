@@ -1,4 +1,11 @@
-import { skillCi } from "./stats.ts";
+import {
+  benjaminiHochberg,
+  median as medianOf,
+  medianCi,
+  signTestPValueGreater,
+  skillCi,
+  wilsonCi,
+} from "./stats.ts";
 
 export type Lane = "PRED" | "CRYPTO" | "CHAIN";
 
@@ -374,6 +381,29 @@ export function enrichOpenPositions({
   return out;
 }
 
+export type ChainHorizon = "1h" | "4h" | "24h";
+
+export type ChainCell = {
+  /** Rows with a recorded forward return. */
+  n: number;
+  /** Rows old enough to have been evaluated but still empty: the pair vanished or stopped updating. */
+  missing: number;
+  missing_rate: number;
+  mean: number | null;
+  median: number | null;
+  /** Median after subtracting the round-trip cost. */
+  net_median: number | null;
+  net_median_ci: [number, number] | null;
+  net_win_rate: number | null;
+  net_win_ci: [number, number] | null;
+  /** Net median if every vanished pair is counted as a total loss. */
+  conservative_net_median: number | null;
+  /** One-sided sign-test p-value for net median > 0. */
+  p_value: number | null;
+  /** Survives Benjamini-Hochberg across every kind and horizon, with a positive net majority. */
+  significant: boolean;
+};
+
 export type ChainKindSummary = {
   kind: string;
   total: number;
@@ -389,14 +419,20 @@ export type ChainKindSummary = {
   mean_ret_24h: number | null;
   median_ret_24h: number | null;
   win_rate_24h: number | null;
+  cells: Record<ChainHorizon, ChainCell>;
 };
 
-function median(sorted: number[]): number {
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
+/** Backfill only looks at a pair inside these windows, so a row older than this and empty is lost. */
+const CHAIN_MATURITY_HOURS: Record<ChainHorizon, number> = { "1h": 1.5, "4h": 5, "24h": 27 };
+export const CHAIN_ROUND_TRIP_COST = 0.02;
+const CHAIN_HORIZONS: ChainHorizon[] = ["1h", "4h", "24h"];
 
-export function summarizeChainSignals(rows: Array<Record<string, unknown>>): ChainKindSummary[] {
+export function summarizeChainSignals(
+  rows: Array<Record<string, unknown>>,
+  opts: { now?: number; roundTripCost?: number } = {},
+): ChainKindSummary[] {
+  const now = opts.now ?? Date.now();
+  const cost = opts.roundTripCost ?? CHAIN_ROUND_TRIP_COST;
   const buckets = new Map<string, Array<Record<string, unknown>>>();
   for (const r of rows) {
     const kind = String(r.kind || "");
@@ -405,46 +441,92 @@ export function summarizeChainSignals(rows: Array<Record<string, unknown>>): Cha
     list.push(r);
     buckets.set(kind, list);
   }
-  const stats = (items: Array<Record<string, unknown>>, col: string) => {
+
+  const cell = (items: Array<Record<string, unknown>>, h: ChainHorizon) => {
+    const col = `ret_${h}`;
+    const maturity = CHAIN_MATURITY_HOURS[h] * 3600_000;
     const vals: number[] = [];
+    let missing = 0;
     for (const x of items) {
-      if (x[col] == null) continue;
-      const v = Number(x[col]);
-      if (Number.isFinite(v)) vals.push(v);
+      if (x[col] != null) {
+        const v = Number(x[col]);
+        if (Number.isFinite(v)) vals.push(v);
+        continue;
+      }
+      const created = Date.parse(String(x.created_at ?? ""));
+      if (Number.isFinite(created) && now - created >= maturity) missing += 1;
     }
-    if (!vals.length) return { n: 0, mean: null, median: null, win: null };
-    return {
-      n: vals.length,
-      mean: vals.reduce((a, b) => a + b, 0) / vals.length,
-      median: median([...vals].sort((a, b) => a - b)),
-      win: vals.filter((v) => v > 0).length / vals.length,
+    const n = vals.length;
+    const net = vals.map((v) => v - cost);
+    const positives = net.filter((v) => v > 0).length;
+    const negatives = net.filter((v) => v < 0).length;
+    const conservative = n + missing > 0 ? medianOf([...net, ...Array(missing).fill(-1)]) : null;
+    const out: ChainCell = {
+      n,
+      missing,
+      missing_rate: n + missing > 0 ? missing / (n + missing) : 0,
+      mean: n ? vals.reduce((a, b) => a + b, 0) / n : null,
+      median: n ? medianOf(vals) : null,
+      net_median: n ? medianOf(net) : null,
+      net_median_ci: n ? medianCi(net) : null,
+      net_win_rate: n ? positives / n : null,
+      net_win_ci: wilsonCi(positives, n),
+      conservative_net_median: conservative,
+      p_value: n ? signTestPValueGreater(positives, negatives) : null,
+      significant: false,
     };
+    return out;
   };
 
   const out: ChainKindSummary[] = [];
   for (const [kind, items] of buckets.entries()) {
-    const h1 = stats(items, "ret_1h");
-    const h4 = stats(items, "ret_4h");
-    const h24 = stats(items, "ret_24h");
+    const cells = {
+      "1h": cell(items, "1h"),
+      "4h": cell(items, "4h"),
+      "24h": cell(items, "24h"),
+    } satisfies Record<ChainHorizon, ChainCell>;
     out.push({
       kind,
       total: items.length,
-      n_1h: h1.n,
-      mean_ret_1h: h1.mean,
-      median_ret_1h: h1.median,
-      win_rate_1h: h1.win,
-      n_4h: h4.n,
-      mean_ret_4h: h4.mean,
-      median_ret_4h: h4.median,
-      win_rate_4h: h4.win,
-      n_24h: h24.n,
-      mean_ret_24h: h24.mean,
-      median_ret_24h: h24.median,
-      win_rate_24h: h24.win,
+      n_1h: cells["1h"].n,
+      mean_ret_1h: cells["1h"].mean,
+      median_ret_1h: cells["1h"].median,
+      win_rate_1h: winRate(items, "ret_1h"),
+      n_4h: cells["4h"].n,
+      mean_ret_4h: cells["4h"].mean,
+      median_ret_4h: cells["4h"].median,
+      win_rate_4h: winRate(items, "ret_4h"),
+      n_24h: cells["24h"].n,
+      mean_ret_24h: cells["24h"].mean,
+      median_ret_24h: cells["24h"].median,
+      win_rate_24h: winRate(items, "ret_24h"),
+      cells,
     });
   }
+
+  // Twelve cells are twelve chances to find a "winner" by luck: control the false discovery rate.
+  const flat: ChainCell[] = [];
+  for (const s of out) for (const h of CHAIN_HORIZONS) if (s.cells[h].p_value != null) flat.push(s.cells[h]);
+  const keep = benjaminiHochberg(flat.map((c) => c.p_value as number));
+  flat.forEach((c, i) => {
+    c.significant = keep[i] && (c.net_median ?? 0) > 0;
+  });
+
   out.sort((a, b) => b.total - a.total);
   return out;
+}
+
+function winRate(items: Array<Record<string, unknown>>, col: string): number | null {
+  let n = 0;
+  let wins = 0;
+  for (const x of items) {
+    if (x[col] == null) continue;
+    const v = Number(x[col]);
+    if (!Number.isFinite(v)) continue;
+    n += 1;
+    if (v > 0) wins += 1;
+  }
+  return n ? wins / n : null;
 }
 
 export type DeskAlert = {

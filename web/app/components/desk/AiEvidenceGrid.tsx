@@ -165,31 +165,37 @@ export function AiEvidenceGrid({
                   <tr key={row.kind} onClick={() => (lane.value = "CHAIN")}>
                     <td>{row.kind}</td>
                     <td class="num">{row.total}</td>
-                    {(
-                      [
-                        [row.n_1h, row.median_ret_1h, row.mean_ret_1h, row.win_rate_1h],
-                        [row.n_4h, row.median_ret_4h, row.mean_ret_4h, row.win_rate_4h],
-                        [row.n_24h, row.median_ret_24h, row.mean_ret_24h, row.win_rate_24h],
-                      ] as const
-                    ).map(([n, med, mean, win], idx) => {
-                      const v = med ?? mean;
+                    {(["1h", "4h", "24h"] as const).map((h) => {
+                      const c = row.cells?.[h];
+                      if (!c || (c.n === 0 && c.missing === 0)) {
+                        return (
+                          <td key={h} class="num muted" title="awaiting horizon">
+                            wait
+                          </td>
+                        );
+                      }
+                      const v = c.net_median;
+                      const ci = c.net_median_ci;
                       return (
                         <td
-                          key={idx}
-                          class={`num ${n === 0 ? "muted" : (v ?? 0) >= 0 ? "ok" : "bad"}`}
+                          key={h}
+                          class={`num ${c.n === 0 ? "muted" : c.significant ? "ok" : "muted"}`}
                           title={
-                            n > 0
-                              ? `n=${n} · median ${pct(med)} · mean ${pct(mean)} · win ${
-                                  win != null ? Math.round(win * 100) : "—"
-                                }%`
-                              : "awaiting horizon"
+                            `n=${c.n} · lost ${c.missing} (${Math.round(c.missing_rate * 100)}%)` +
+                            ` · net median ${pct(v)}` +
+                            (ci ? ` [${pct(ci[0])}, ${pct(ci[1])}]` : "") +
+                            ` · gross median ${pct(c.median)}` +
+                            ` · if lost = -100%: ${pct(c.conservative_net_median)}` +
+                            ` · ${c.significant ? "significant after FDR control" : "not significant"}`
                           }
                         >
-                          {n > 0 ? (
+                          {c.n > 0 ? (
                             <>
                               {pct(v)}
+                              {c.significant ? " *" : ""}
                               <span class="muted cell-sub">
-                                {win != null ? `${Math.round(win * 100)}%` : ""}
+                                {c.net_win_rate != null ? `${Math.round(c.net_win_rate * 100)}%` : ""}
+                                {c.missing > 0 ? ` · ${Math.round(c.missing_rate * 100)}% lost` : ""}
                               </span>
                             </>
                           ) : (
@@ -203,7 +209,7 @@ export function AiEvidenceGrid({
               </tbody>
             </table>
             <div class="meta" style={{ marginTop: "0.35rem" }}>
-              median return · win rate · gross of DEX fees and slippage; delisted pairs drop out
+              net median return after a 2% round trip · win rate · share of pairs lost · * = survives false-discovery control across all cells
             </div>
           </>
         )}

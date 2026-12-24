@@ -263,12 +263,28 @@ export type OverviewResponse = {
       mean_ret_24h: number | null;
       median_ret_24h?: number | null;
       win_rate_24h: number | null;
+      cells?: Record<"1h" | "4h" | "24h", ChainCell>;
     }>;
   };
   alerts?: DeskAlert[];
   open_positions?: OpenPositionRow[];
   promotion?: PromotionRow[];
   recent_orders: Array<Record<string, unknown>>;
+};
+
+export type ChainCell = {
+  n: number;
+  missing: number;
+  missing_rate: number;
+  mean: number | null;
+  median: number | null;
+  net_median: number | null;
+  net_median_ci: [number, number] | null;
+  net_win_rate: number | null;
+  net_win_ci: [number, number] | null;
+  conservative_net_median: number | null;
+  p_value: number | null;
+  significant: boolean;
 };
 
 export type ChainPair = Record<string, unknown> & {

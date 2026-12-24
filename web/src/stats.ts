@@ -96,6 +96,15 @@ export function signTestPValue(positives: number, negatives: number): number {
   return Math.min(1, 2 * tail);
 }
 
+/** One-sided exact sign test for H0: median <= 0 against median > 0. */
+export function signTestPValueGreater(positives: number, negatives: number): number {
+  const n = positives + negatives;
+  if (n === 0) return 1;
+  let tail = 0;
+  for (let i = positives; i <= n; i++) tail += Math.exp(logChoose(n, i) - n * Math.LN2);
+  return Math.min(1, tail);
+}
+
 /** Which hypotheses survive Benjamini-Hochberg false-discovery control at level q. */
 export function benjaminiHochberg(pvalues: number[], q = 0.05): boolean[] {
   const m = pvalues.length;

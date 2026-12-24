@@ -308,7 +308,7 @@ async function fetchChainReturns(
   for (let from = 0; from < 20_000; from += pageSize) {
     const { data, error } = await db
       .from("chain_signals")
-      .select("kind,ret_1h,ret_4h,ret_24h")
+      .select("kind,created_at,ret_1h,ret_4h,ret_24h")
       .gte("created_at", sinceIso)
       .order("id", { ascending: false })
       .range(from, from + pageSize - 1);

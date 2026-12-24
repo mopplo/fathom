@@ -6,6 +6,7 @@ import {
   medianCi,
   seededRandom,
   signTestPValue,
+  signTestPValueGreater,
   skillCi,
   wilsonCi,
 } from "./stats.ts";
@@ -74,6 +75,12 @@ describe("stats", () => {
     assert.ok(Math.abs(signTestPValue(5, 5) - 1) < 1e-12);
     assert.ok(Math.abs(signTestPValue(9, 1) - 0.021484375) < 1e-9);
     assert.ok(Math.abs(signTestPValue(0, 10) - 2 / 1024) < 1e-12);
+  });
+
+  it("signTestPValueGreater only rewards a positive majority", () => {
+    assert.ok(Math.abs(signTestPValueGreater(10, 0) - 1 / 1024) < 1e-12);
+    assert.ok(signTestPValueGreater(0, 10) > 0.99);
+    assert.equal(signTestPValueGreater(0, 0), 1);
   });
 
   it("benjaminiHochberg keeps only the strongest discoveries", () => {
