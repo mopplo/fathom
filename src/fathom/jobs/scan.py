@@ -19,14 +19,15 @@ from fathom.notify.telegram import TelegramNotifier
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.budget import BudgetBreaker
 from fathom.research.calibration import build_calibration_profile, shrink_probability
-from fathom.research.client import OpenCodeGoClient
+from fathom.research.client import OpenCodeGoClient, is_openrouter_base
 from fathom.research.price_markets import PriceContext, build_price_context
 from fathom.research.prompts import (
-    BLIND_PROMPT_VERSION,
+    LLM_PROMPT_VERSIONS,
     PROMPT_VERSION,
     variant_for_market,
     with_market_context,
 )
+from fathom.research.stop import pred_stop_decision
 from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
 from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
@@ -61,6 +62,21 @@ def _price_context(conn: Any, settings: Settings) -> PriceContext:
     except Exception:
         logger.warning("price context unavailable; threshold markets use the LLM", exc_info=True)
         return PriceContext()
+
+
+def prioritize_markets(markets: list[Any], now: datetime) -> list[Any]:
+    """Put markets ending within seven days first, preserving volume order within groups."""
+
+    def priority(market: Any) -> int:
+        end = getattr(market, "end_time", None)
+        if end is None:
+            return 1
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=UTC)
+        hours = (end - now).total_seconds() / 3600
+        return 0 if 0 < hours <= 168 else 1
+
+    return sorted(markets, key=priority)
 
 
 def run(
@@ -120,7 +136,31 @@ def run(
                         else _price_context(conn, settings)
                     )
                     conn.commit()
+                    stop = pred_stop_decision(
+                        _load_calibration_rows(
+                            conn, PROMPT_VERSION, settings.pred_calibration_model or None
+                        )
+                    )
+                    if stop["stopped"]:
+                        detail["pred_stopped"] = True
+                        detail["pred_stop_skill"] = stop["skill"]
+                        repos.finish_job_run(conn, job_id, status="ok", detail=detail)
+                        conn.commit()
+                        logger.info("PRED stopped after 100 markets: %s", stop)
+                        return 0
+
                     markets = adapter.list_tradable_markets()
+                    if isinstance(adapter, PolymarketAdapter):
+                        try:
+                            soon = adapter.list_tradable_markets(max_hours=168)
+                        except Exception:
+                            logger.warning("short-term market listing failed", exc_info=True)
+                            soon = []
+                        merged = {m.market_id: m for m in soon}
+                        for m in markets:
+                            merged.setdefault(m.market_id, m)
+                        markets = list(merged.values())
+                    markets = prioritize_markets(markets, datetime.now(UTC))
                     detail["tradable_listed"] = len(markets)
                     detail["listed"] = len(markets)
                     estimates_done = 0
@@ -165,7 +205,7 @@ def run(
                                         candidate.venue,
                                         candidate.market_id,
                                         settings.forecast_cooldown_hours,
-                                        prompt_versions=[PROMPT_VERSION, BLIND_PROMPT_VERSION],
+                                        prompt_versions=list(LLM_PROMPT_VERSIONS),
                                     )
                                 if recent:
                                     detail["skipped_recent"] += 1
@@ -207,6 +247,17 @@ def run(
                                     news_status = getattr(result, "news_status", None)
                                     if news_status in {"ok", "empty", "error"}:
                                         detail[f"news_{news_status}"] += 1
+                                if (
+                                    quant is None
+                                    and result.estimate is not None
+                                    and is_openrouter_base(settings.opencode_go_base)
+                                    and result.model != settings.opencode_chat_model
+                                ):
+                                    detail["model_mismatch"] = detail.get("model_mismatch", 0) + 1
+                                    logger.warning(
+                                        "discard forecast from unexpected model %s", result.model
+                                    )
+                                    continue
                                 if result.estimate is None:
                                     logger.warning(
                                         "estimate failed for %s: %s",
@@ -242,9 +293,12 @@ def run(
                                     detail["quant_forecasts"] += 1
                                     continue
                                 estimates_done += 1
-                                if result.prompt_version.endswith("-blind"):
+                                if "-blind" in result.prompt_version:
                                     # Control arm is stored for research only.
                                     detail["blind_forecasts"] += 1
+                                    continue
+                                if result.prompt_version.endswith("-nonews"):
+                                    # Stored separately; excluded from the informed arm.
                                     continue
 
                                 open_exp = repos.get_open_exposure_usd(conn)

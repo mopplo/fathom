@@ -146,9 +146,10 @@ app.get("/api/board", async (c) => {
   const rank = (version: string | null | undefined): number => {
     const v = String(version ?? "");
     if (v === ACTIVE_PRED_PROMPT_VERSION) return 0;
-    if (v.startsWith("v") && !v.endsWith("-blind")) return 1;
-    if (v.endsWith("-blind")) return 2;
-    return 3;
+    if (v === `${ACTIVE_PRED_PROMPT_VERSION}-nonews`) return 1;
+    if (v.startsWith("v") && !v.includes("-blind")) return 2;
+    if (v.includes("-blind")) return 3;
+    return 4;
   };
   for (const f of forecasts) {
     const key = `${f.venue}:${f.market_id}`;
@@ -366,7 +367,7 @@ async function fetchChainReturns(
 }
 
 /** Keep in step with PRED_PROMPT_VERSION / PRED_PROMPT_VARIANT on the Fly runner. */
-const ACTIVE_PRED_PROMPT_VERSION = "v0.2.0";
+const ACTIVE_PRED_PROMPT_VERSION = "v0.3.0";
 
 async function fetchMarketCategories(
   db: ReturnType<typeof supabase>,

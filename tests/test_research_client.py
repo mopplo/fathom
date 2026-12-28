@@ -55,6 +55,7 @@ def test_openrouter_estimate_chat_completions():
         return httpx.Response(
             200,
             json={
+                "model": "fixed/model:free",
                 "choices": [
                     {
                         "message": {
@@ -73,7 +74,7 @@ def test_openrouter_estimate_chat_completions():
         {
             "OPENCODE_API_KEY": "sk-or-test",
             "OPENCODE_GO_BASE": "https://openrouter.ai/api/v1",
-            "OPENCODE_CHAT_MODEL": "openrouter/free",
+            "OPENCODE_CHAT_MODEL": "fixed/model:free",
         }
     )
     from fathom.research.news import GdeltNews

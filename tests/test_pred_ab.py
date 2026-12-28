@@ -29,8 +29,8 @@ def test_variant_assignment_is_stable_and_balanced():
 
 
 def test_prompt_version_mapping_keeps_history_attached_to_informed_arm():
-    assert prompt_version_for("informed") == PROMPT_VERSION == "v0.2.0"
-    assert prompt_version_for("blind") == BLIND_PROMPT_VERSION == "v0.2.0-blind"
+    assert prompt_version_for("informed") == PROMPT_VERSION == "v0.3.0"
+    assert prompt_version_for("blind") == BLIND_PROMPT_VERSION == "v0.3.0-blind"
 
 
 def test_blind_system_prompt_never_mentions_the_market_price():
@@ -92,14 +92,14 @@ def _candidate() -> Candidate:
 def test_estimate_defaults_to_informed_prompt_with_price():
     seen: list[dict] = []
     result = _client(seen).estimate(_candidate())
-    assert result.prompt_version == "v0.2.0"
+    assert result.prompt_version == "v0.3.0"
     assert "0.4123" in seen[0]["messages"][1]["content"]
 
 
 def test_blind_estimate_hides_price_and_tags_version():
     seen: list[dict] = []
     result = _client(seen).estimate(_candidate(), variant="blind")
-    assert result.prompt_version == "v0.2.0-blind"
+    assert result.prompt_version == "v0.3.0-blind"
     sent = json.dumps(seen[0]["messages"])
     assert "0.4123" not in sent
     assert "YES price" not in sent
@@ -127,9 +127,9 @@ def test_pred_edge_loads_only_the_active_prompt_version():
     forecast_sql, forecast_params = next(c for c in conn.calls if "FROM forecasts" in c[0])
     outcome_sql, outcome_params = next(c for c in conn.calls if "FROM outcomes" in c[0])
     assert "prompt_version" in forecast_sql
-    assert forecast_params["prompt_version"] == "v0.2.0"  # type: ignore[index]
+    assert forecast_params["prompt_version"] == "v0.3.0"  # type: ignore[index]
     assert "prompt_version" in outcome_sql
-    assert outcome_params["prompt_version"] == "v0.2.0"  # type: ignore[index]
+    assert outcome_params["prompt_version"] == "v0.3.0"  # type: ignore[index]
 
 
 def test_pred_edge_never_trades_blind_forecasts():

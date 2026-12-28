@@ -21,7 +21,7 @@ primary_region = "nrt"
   # Safe default: paper loop. Switch to live via secrets (see docs/deploy-live-runner.md).
   EXEC_ARGS = "--mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge --loop"
   OPENCODE_GO_BASE = "https://openrouter.ai/api/v1"
-  OPENCODE_CHAT_MODEL = "openrouter/free"
+  OPENCODE_CHAT_MODEL = "nvidia/nemotron-3.5-super-vl:free"
   LLM_SKIP_TRIAGE = "1"
   LLM_DAILY_BUDGET_USD = "2"
   BANKROLL_USD = "500"

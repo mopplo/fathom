@@ -194,21 +194,38 @@ def insert_decision(
 
 
 def get_open_exposure_usd(conn: psycopg.Connection, venue: str | None = None) -> float:
-    if venue:
-        row = conn.execute(
-            """
-            SELECT COALESCE(SUM(notional_usd), 0) AS total
+    """Open prediction-market cost: execution positions plus unsettled manual trades."""
+    row = conn.execute(
+        """
+        SELECT
+          COALESCE((
+            SELECT SUM(qty * avg_price)
+            FROM exec_positions
+            WHERE lane = 'PRED' AND mode = 'paper' AND qty > 0
+          ), 0)
+          +
+          COALESCE((
+            SELECT SUM(notional_usd)
             FROM trades
-            WHERE settled = FALSE AND (%(venue)s IS NULL OR venue = %(venue)s)
-            """,
-            {"venue": venue},
-        ).fetchone()
-    else:
-        row = conn.execute(
-            "SELECT COALESCE(SUM(notional_usd), 0) AS total FROM trades WHERE settled = FALSE"
-        ).fetchone()
+            WHERE settled = FALSE
+              AND (%(venue)s::text IS NULL OR venue = %(venue)s)
+          ), 0) AS total
+        """,
+        {"venue": venue},
+    ).fetchone()
     assert row is not None
     return float(row["total"])
+
+
+def forecast_age_hours(conn: psycopg.Connection, forecast_id: int) -> float | None:
+    row = conn.execute(
+        """
+        SELECT EXTRACT(EPOCH FROM (NOW() - created_at)) / 3600.0 AS age
+        FROM forecasts WHERE id = %s
+        """,
+        (forecast_id,),
+    ).fetchone()
+    return float(row["age"]) if row else None
 
 
 def add_llm_usage(conn: psycopg.Connection, day: date, cost_usd: float, calls: int = 1) -> None:

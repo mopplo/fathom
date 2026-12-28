@@ -3,7 +3,10 @@ from __future__ import annotations
 import logging
 import re
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
+from datetime import UTC
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 import httpx
@@ -11,6 +14,7 @@ import httpx
 logger = logging.getLogger("fathom.news")
 
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+GOOGLE_NEWS_URL = "https://news.google.com/rss/search"
 
 _STOP = {
     "will", "the", "a", "an", "of", "in", "on", "by", "to", "be", "is", "are", "for", "and",
@@ -31,6 +35,7 @@ _PRICE_NEWS = re.compile(
 class NewsResult:
     headlines: list[str] = field(default_factory=list)
     status: str = "ok"  # ok | empty | error
+    source: str = ""
 
 
 def build_query(question: str) -> str:
@@ -74,6 +79,55 @@ class GdeltNews:
             return NewsResult(status="empty")
         if query in self._cache:
             return self._cache[query]
+        result = self._fetch_gdelt(query)
+        if result.status != "ok":
+            fallback = self._fetch_google(query)
+            if fallback.status == "ok" or result.status == "error":
+                result = fallback
+        self._cache[query] = result
+        return result
+
+    def _fetch_google(self, query: str) -> NewsResult:
+        try:
+            if self._client is None:
+                self._client = httpx.Client(timeout=10.0)
+            resp = self._client.get(
+                GOOGLE_NEWS_URL,
+                params={
+                    "q": f"{query} when:7d",
+                    "hl": "en-US",
+                    "gl": "US",
+                    "ceid": "US:en",
+                },
+                follow_redirects=True,
+            )
+            resp.raise_for_status()
+            root = ET.fromstring(resp.content)
+            headlines: list[str] = []
+            seen: set[str] = set()
+            for item in root.findall("./channel/item"):
+                title = " ".join(str(item.findtext("title") or "").split())[:240]
+                if not title or title.lower() in seen or _PRICE_NEWS.search(title):
+                    continue
+                seen.add(title.lower())
+                published = item.findtext("pubDate") or ""
+                try:
+                    date = parsedate_to_datetime(published).astimezone(UTC).date().isoformat()
+                except (TypeError, ValueError):
+                    date = ""
+                headlines.append(f"{date}: {title}" if date else title)
+                if len(headlines) >= 5:
+                    break
+            return NewsResult(
+                headlines=headlines,
+                status="ok" if headlines else "empty",
+                source="google_news",
+            )
+        except Exception as exc:
+            logger.warning("Google News fallback unavailable: %s", exc)
+            return NewsResult(status="error")
+
+    def _fetch_gdelt(self, query: str) -> NewsResult:
         if time.monotonic() < self._disabled_until:
             return NewsResult(status="error")
         try:
@@ -115,10 +169,11 @@ class GdeltNews:
                     headlines.append(title)
                 if len(headlines) >= 5:
                     break
-            result = NewsResult(headlines=headlines, status="ok" if headlines else "empty")
+            result = NewsResult(
+                headlines=headlines, status="ok" if headlines else "empty", source="gdelt"
+            )
         except Exception as exc:
             logger.warning("GDELT news unavailable: %s", exc)
             self._disabled_until = time.monotonic() + 600.0
             result = NewsResult(status="error")
-        self._cache[query] = result
         return result

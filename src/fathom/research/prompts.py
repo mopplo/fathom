@@ -10,8 +10,16 @@ from fathom.core.models import Candidate, Market
 Variant = Literal["informed", "blind"]
 
 # Earlier versions remain stored separately so Evidence can compare them.
-PROMPT_VERSION = "v0.2.0"
-BLIND_PROMPT_VERSION = "v0.2.0-blind"
+PROMPT_VERSION = "v0.3.0"
+BLIND_PROMPT_VERSION = "v0.3.0-blind"
+NO_NEWS_PROMPT_VERSION = "v0.3.0-nonews"
+BLIND_NO_NEWS_PROMPT_VERSION = "v0.3.0-blind-nonews"
+LLM_PROMPT_VERSIONS = [
+    PROMPT_VERSION,
+    BLIND_PROMPT_VERSION,
+    NO_NEWS_PROMPT_VERSION,
+    BLIND_NO_NEWS_PROMPT_VERSION,
+]
 
 ESTIMATE_SYSTEM = """You estimate the true probability that a prediction market resolves YES.
 Respond with a single JSON object only, no markdown, keys:

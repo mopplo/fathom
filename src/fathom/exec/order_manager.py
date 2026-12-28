@@ -122,6 +122,22 @@ def submit_intent(
         today_pnl=today_pnl,
         last_order_age_s=last_age,
     )
+    if decision.ok and intent.lane == "PRED" and intent.side == "buy":
+        from fathom.exec.types import GateReject
+
+        if hasattr(repos, "get_open_exposure_usd"):
+            exposure = float(repos.get_open_exposure_usd(engine.conn))
+            limit = min(
+                engine.settings.max_total_exposure_pct,
+                engine.settings.max_unresolved_exposure_pct,
+            ) * engine.settings.bankroll_usd
+            if exposure + intent.notional_usd > limit + 1e-9:
+                decision = GateReject(reason="exposure_cap")
+        forecast_id = intent.meta.get("forecast_id")
+        if decision.ok and forecast_id is not None and hasattr(repos, "forecast_age_hours"):
+            age_h = repos.forecast_age_hours(engine.conn, int(forecast_id))
+            if age_h is None or age_h > 24.0:
+                decision = GateReject(reason="stale_forecast")
     signal_json = {"signal_key": signal.signal_key, **signal.meta}
     signal_json.pop("book", None)
     for key in ("signal_price", "quote", "execution_model", "polymarket_fee_rate"):
