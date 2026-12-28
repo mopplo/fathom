@@ -17,6 +17,7 @@ export function ChainEvidence({
 }) {
   const rows = overview?.ai_edge?.chain ?? [];
   const liveSignals = (chain?.signals ?? []).slice(0, 3);
+  const focus = rows.find((r) => r.kind === "buy_pressure")?.cells?.["24h"];
   return (
     <section class="ov-card ev-section" id="ev-chain">
       <div class="section-h-bar">
@@ -29,6 +30,13 @@ export function ChainEvidence({
         <EmptyState title="No CHAIN signals in 7 days" reason={overview?.empty_reasons.CHAIN} />
       ) : (
         <>
+          {focus ? (
+            <p class="ev-verdict">
+              <strong>Watching buy_pressure at 24h</strong> — mean {pct(focus.conservative_net_mean)},
+              median {pct(focus.conservative_net_median)} including lost pairs · {focus.n} measured,{" "}
+              {focus.missing} lost. Research only.
+            </p>
+          ) : null}
           <table class="desk-table">
             <thead>
               <tr>
@@ -67,18 +75,21 @@ export function ChainEvidence({
                           ` · ${c.significant ? "significant after FDR control" : "not significant"}`
                         }
                       >
-                        {c.n > 0 ? (
-                          <>
-                            {pct(c.net_median)}
+                        <>
+                          <span>
+                            mean {pct(c.net_mean)} · median {pct(c.net_median)}
                             {c.significant ? " *" : ""}
-                            <span class="muted cell-sub">
-                              {c.net_win_rate != null ? `${Math.round(c.net_win_rate * 100)}% win` : ""}
-                              {c.missing > 0 ? ` · ${Math.round(c.missing_rate * 100)}% lost` : ""}
-                            </span>
-                          </>
-                        ) : (
-                          "wait"
-                        )}
+                          </span>
+                          <span class="cell-sub">
+                            incl. lost: mean {pct(c.conservative_net_mean)} · median{" "}
+                            {pct(c.conservative_net_median)}
+                          </span>
+                          <span class="muted cell-sub">
+                            n={c.n}
+                            {c.net_win_rate != null ? ` · ${Math.round(c.net_win_rate * 100)}% win` : ""}
+                            {c.missing > 0 ? ` · ${Math.round(c.missing_rate * 100)}% lost` : ""}
+                          </span>
+                        </>
                       </td>
                     );
                   })}
@@ -87,8 +98,9 @@ export function ChainEvidence({
             </tbody>
           </table>
           <p class="meta ev-note">
-            Median return after a 2% round trip · share of winners · share of pairs we lost track of ·
-            * = still significant after correcting for testing many cells at once
+            Returns after a 2% round trip, using non-overlapping signals for each pair and signal type.
+            "Incl. lost" counts pairs we lost track of as −100%. * = median still significant after
+            correcting for testing many cells at once.
           </p>
         </>
       )}

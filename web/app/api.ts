@@ -22,6 +22,7 @@ export type BoardItem = {
     counterargument: string;
     confidence: number;
     prompt_version?: string | null;
+    model?: string | null;
     created_at: string;
   } | null;
   decision: {
@@ -97,6 +98,9 @@ export type EquityResponse = { points: EquityPoint[]; error?: string };
 export type OrdersResponse = {
   orders: Array<Record<string, unknown>>;
   total?: number | null;
+  limit?: number;
+  offset?: number;
+  has_more?: boolean;
   error?: string;
 };
 export type BacktestRun = {
@@ -105,6 +109,16 @@ export type BacktestRun = {
   strategy_version: string;
   report: Record<string, unknown> | null;
   created_at: string;
+  params?: {
+    symbols?: string[];
+    interval?: string;
+    sleeve_usd?: number;
+    bankroll_usd?: number;
+    segment?: string;
+    [key: string]: unknown;
+  } | null;
+  started_at?: string | null;
+  finished_at?: string | null;
 };
 export type BacktestsResponse = { runs: BacktestRun[]; error?: string };
 
@@ -147,6 +161,7 @@ export type StrategyPortfolioRow = {
   unrealized_usd: number;
   today_pnl_usd: number;
   loss_limit: number;
+  invested_usd?: number | null;
 };
 
 export type OpenPositionRow = {
@@ -162,6 +177,8 @@ export type OpenPositionRow = {
   notional_usd: number;
   unrealized_usd: number;
   age_hours: number | null;
+  mark_at?: string | null;
+  mark_stale?: boolean;
 };
 
 export type PromotionRow = {
@@ -176,6 +193,15 @@ export type PromotionRow = {
   edge_ok: boolean;
   stage: "LIVE" | "READY" | "PAPER" | "RESEARCH";
   last_activity_at: string | null;
+  paper_evaluation?: {
+    ready: boolean;
+    collecting: boolean;
+    days: number;
+    closed: number;
+    return_pct: number | null;
+    benchmark_pct: number | null;
+    reason: string;
+  } | null;
 };
 
 export type OverviewResponse = {
@@ -209,6 +235,7 @@ export type OverviewResponse = {
       realized_usd: number;
       unrealized_usd: number;
       today_pnl_usd: number;
+      invested_usd?: number | null;
     };
     strategies: StrategyPortfolioRow[];
     equity_series: Record<string, { t: string; equity: number }[]>;
@@ -222,10 +249,16 @@ export type OverviewResponse = {
       skill_ci_low?: number | null;
       skill_ci_high?: number | null;
       shrinkage_w: number;
-      status: "cold_start" | "blocked_negative_skill" | "blocked_uncertain" | "calibrated";
+      status:
+        | "cold_start"
+        | "blocked_negative_skill"
+        | "blocked_uncertain"
+        | "blocked_unprofitable"
+        | "calibrated";
       arms?: Array<{
         prompt_version: string;
         model: string;
+        models?: string[];
         active: boolean;
         n: number;
         brier_ai: number | null;
@@ -302,6 +335,8 @@ export type ChainCell = {
   net_win_rate: number | null;
   net_win_ci: [number, number] | null;
   conservative_net_median: number | null;
+  net_mean?: number | null;
+  conservative_net_mean?: number | null;
   p_value: number | null;
   significant: boolean;
 };
@@ -337,8 +372,22 @@ export type SkillPoint = {
   ci_high: number | null;
 };
 
+export type ShadowReturns = {
+  n: number;
+  wins: number;
+  stake_usd: number;
+  pnl_usd: number;
+  total_return: number | null;
+  mean_return: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+  min_edge: number;
+};
+
 export type EvidenceResponse = {
   n: number;
+  shadow?: ShadowReturns;
+  shadow_arms?: Array<ShadowReturns & { prompt_version: string; model: string; active: boolean }>;
   prompt_version: string | null;
   model: string | null;
   reliability: { ai: ReliabilityBucket[]; market: ReliabilityBucket[] };
@@ -369,7 +418,18 @@ export const api = {
   strategies: () => getJson<StrategiesResponse>("/api/strategies"),
   equity: (strategy: string) =>
     getJson<EquityResponse>(`/api/equity?strategy=${encodeURIComponent(strategy)}`),
-  orders: () => getJson<OrdersResponse>("/api/orders"),
+  orders: (opts: { limit?: number; offset?: number; status?: string } = {}) => {
+    const params = new URLSearchParams({
+      limit: String(opts.limit ?? 50),
+      offset: String(opts.offset ?? 0),
+      status: opts.status ?? "all",
+    });
+    return getJson<OrdersResponse>(`/api/orders?${params}`);
+  },
+  orderDetail: (id: string) =>
+    getJson<{ id: number; quote_snapshot: unknown; error?: string }>(
+      `/api/orders/${encodeURIComponent(id)}`,
+    ),
   backtests: () => getJson<BacktestsResponse>("/api/backtests"),
   overview: () => getJson<OverviewResponse>("/api/overview"),
   chain: () => getJson<ChainResponse>("/api/chain"),

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import uuid
+from dataclasses import replace
 from typing import Any
 
 from fathom.exec.idempotency import client_order_id
@@ -60,6 +62,11 @@ def submit_intent(
     from fathom.exec.types import ExecControls
 
     existing = repos.find_exec_order_by_client_id(engine.conn, intent.client_order_id)
+    if existing and intent.side == "sell" and existing.get("status") == "rejected":
+        # A rejected exit must remain retryable on the same bar.
+        retry_key = f"{intent.signal_key}|retry|{uuid.uuid4().hex}"
+        intent = replace(intent, client_order_id=client_order_id(intent.strategy, retry_key))
+        existing = None
     if existing:
         return {
             "status": "duplicate",
@@ -104,6 +111,27 @@ def submit_intent(
     )
     signal_json = {"signal_key": signal.signal_key, **signal.meta}
     if not decision.ok:
+        if hasattr(repos, "latest_exec_order_for_symbol"):
+            previous = repos.latest_exec_order_for_symbol(
+                engine.conn, intent.strategy, intent.symbol_or_market, mode
+            )
+            if (
+                previous
+                and previous.get("status") == "rejected"
+                and previous.get("side") == intent.side
+                and previous.get("reject_reason") == decision.reason
+            ):
+                if decision.reason == "daily_loss_limit":
+                    repos.halt_exec_strategy(
+                        engine.conn, signal.strategy, reason="daily_loss_limit"
+                    )
+                    engine.conn.commit()
+                return {
+                    "status": "rejected",
+                    "reason": decision.reason,
+                    "order_id": previous["id"],
+                    "duplicate_rejection": True,
+                }
         order_id = repos.insert_exec_order(
             engine.conn,
             client_order_id=intent.client_order_id,

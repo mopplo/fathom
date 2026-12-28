@@ -15,6 +15,19 @@ function signedUsd(v: number | null | undefined): string {
   return `${sign}$${Math.abs(v).toFixed(2)}`;
 }
 
+function ratio(pnl: number, base: number | null | undefined): number | null {
+  return base != null && base > 0 ? pnl / base : null;
+}
+
+function signedPct(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return "—";
+  return `${v > 0 ? "+" : v < 0 ? "-" : ""}${(Math.abs(v) * 100).toFixed(2)}%`;
+}
+
+function tone(v: number | null): string {
+  return v == null || v === 0 ? "" : v > 0 ? "ok" : "bad";
+}
+
 export function PortfolioStrip({
   overview,
   execState,
@@ -33,6 +46,9 @@ export function PortfolioStrip({
     today_pnl_usd: 0,
   };
   const netPnl = total.equity_usd - total.bankroll_usd;
+  const invested = portfolio?.total.invested_usd;
+  const accountReturn = ratio(netPnl, total.bankroll_usd);
+  const investedReturn = ratio(netPnl, invested);
   const seriesMap = portfolio?.equity_series ?? execState?.equity_series ?? {};
   const keys = ["ALL", ...strategies.map((s) => s.strategy)];
   const currentSeries =
@@ -73,6 +89,20 @@ export function PortfolioStrip({
             </strong>
           </div>
         </div>
+        <div class="ledger-metrics">
+          <div title="Total P&L divided by initial capital">
+            <span class="muted">ACCOUNT RETURN</span>
+            <strong class={tone(accountReturn)}>{signedPct(accountReturn)}</strong>
+            <span class="muted cell-sub">
+              {signedUsd(netPnl)} on {usd(total.bankroll_usd)} initial capital
+            </span>
+          </div>
+          <div title="Total P&L divided by the cumulative cost of all buys, including fees">
+            <span class="muted">RETURN ON INVESTED CAPITAL</span>
+            <strong class={tone(investedReturn)}>{signedPct(investedReturn)}</strong>
+            <span class="muted cell-sub">{usd(invested)} cumulative buys</span>
+          </div>
+        </div>
         {strategies.length > 0 ? (
           <table class="desk-table">
             <thead>
@@ -81,6 +111,9 @@ export function PortfolioStrip({
                 <th>lane</th>
                 <th>state</th>
                 <th class="num">equity</th>
+                <th class="num" title="Account return / return on cumulative invested capital">
+                  return / invested
+                </th>
                 <th class="num">realized</th>
                 <th class="num">unreal</th>
                 <th class="num">today / lim</th>
@@ -101,6 +134,12 @@ export function PortfolioStrip({
                     </span>
                   </td>
                   <td class="num">{usd(s.equity_usd)}</td>
+                  <td class="num" title={`Cumulative buys ${usd(s.invested_usd)}`}>
+                    {signedPct(ratio(s.equity_usd - s.bankroll_usd, s.bankroll_usd))}
+                    <span class="cell-sub muted">
+                      {signedPct(ratio(s.equity_usd - s.bankroll_usd, s.invested_usd))}
+                    </span>
+                  </td>
                   <td class={`num ${s.realized_usd >= 0 ? "ok" : "bad"}`}>
                     {fmtSigned(s.realized_usd, 2)}
                   </td>

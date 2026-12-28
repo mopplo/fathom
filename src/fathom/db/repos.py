@@ -293,8 +293,24 @@ def prune_snapshots(conn: psycopg.Connection, retention_days: int) -> int:
 
 
 def has_recent_forecast(
-    conn: psycopg.Connection, venue: str, market_id: str, hours: float
+    conn: psycopg.Connection,
+    venue: str,
+    market_id: str,
+    hours: float,
+    prompt_versions: list[str] | None = None,
 ) -> bool:
+    if prompt_versions is not None:
+        row = conn.execute(
+            """
+            SELECT 1 FROM forecasts
+            WHERE venue = %s AND market_id = %s
+              AND created_at > NOW() - make_interval(secs => %s)
+              AND prompt_version = ANY(%s)
+            LIMIT 1
+            """,
+            (venue, market_id, hours * 3600.0, prompt_versions),
+        ).fetchone()
+        return row is not None
     row = conn.execute(
         """
         SELECT 1 FROM forecasts
@@ -681,6 +697,21 @@ def find_exec_order_by_client_id(
     ).fetchone()
 
 
+def latest_exec_order_for_symbol(
+    conn: psycopg.Connection, strategy: str, symbol: str, mode: str
+) -> dict[str, Any] | None:
+    return conn.execute(
+        """
+        SELECT id, side, status, reject_reason
+        FROM exec_orders
+        WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (strategy, symbol, mode),
+    ).fetchone()
+
+
 def insert_exec_order(
     conn: psycopg.Connection,
     *,
@@ -1043,11 +1074,18 @@ def latest_pred_prices(
     rows = conn.execute(
         """
         SELECT DISTINCT ON (market_id) market_id, yes_price
-        FROM candidates
-        WHERE market_id = ANY(%s)
-        ORDER BY market_id, created_at DESC
+        FROM (
+          SELECT market_id, yes_price, captured_at AS at
+          FROM market_snapshots
+          WHERE venue = 'polymarket' AND market_id = ANY(%s) AND yes_price IS NOT NULL
+          UNION ALL
+          SELECT market_id, yes_price, created_at AS at
+          FROM candidates
+          WHERE venue = 'polymarket' AND market_id = ANY(%s) AND yes_price IS NOT NULL
+        ) prices
+        ORDER BY market_id, at DESC
         """,
-        (ids,),
+        (ids, ids),
     ).fetchall()
     return {
         str(r["market_id"]): float(r["yes_price"])

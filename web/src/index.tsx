@@ -1,12 +1,24 @@
 import { Hono } from "hono";
 import type { Env } from "./env";
 import { supabase } from "./db";
+import { loadPredMarks, revaluePredPortfolio } from "./marks";
+import {
+  cryptoPaperStats,
+  evaluateCryptoPaper,
+  cumulativeInvested,
+  fetchAllRows,
+  normalizeCategory,
+  type PaperEvaluation,
+} from "./returns";
 import {
   backtestEdgeOk,
   buildDeskAlerts,
   buildEvidence,
   collapseRecentOrders,
+  calibrationArm,
+  dedupeOutcomes,
   evidenceRows,
+  shadowReturns,
   computePredCalibration,
   groupCalibrationByVersion,
   enrichOpenPositions,
@@ -86,38 +98,63 @@ app.get("/api/db-check", async (c) => {
 
 app.get("/api/board", async (c) => {
   const db = supabase(c.env);
-  const [{ data: candidates, error: cErr }, { data: forecasts }, { data: decisions }, { data: markets }] =
-    await Promise.all([
-      db
-        .from("candidates")
-        .select(
-          "id,venue,market_id,question,yes_price,liquidity,volume_24h,spread,hours_to_end,category,created_at",
-        )
-        .eq("venue", "polymarket")
-        .order("created_at", { ascending: false })
-        .limit(80),
-      db
-        .from("forecasts")
-        .select(
-          "id,candidate_id,venue,market_id,p,m,rationale,counterargument,confidence,prompt_version,created_at",
-        )
-        .order("created_at", { ascending: false })
-        .limit(200),
-      db
-        .from("decisions")
-        .select("id,forecast_id,venue,market_id,action,suggested_size_usd,risk_allow,risk_reason,updated_at")
-        .order("updated_at", { ascending: false })
-        .limit(200),
-      db.from("markets").select("venue,market_id,end_time,raw,category").eq("venue", "polymarket").limit(500),
-    ]);
+  const { data: recentCandidates, error: cErr } = await db
+    .from("candidates")
+    .select(
+      "id,venue,market_id,question,yes_price,liquidity,volume_24h,spread,hours_to_end,category,created_at",
+    )
+    .eq("venue", "polymarket")
+    .order("created_at", { ascending: false })
+    .limit(500);
+  const uniqueCandidates = new Map<string, NonNullable<typeof recentCandidates>[number]>();
+  for (const row of recentCandidates ?? []) {
+    const key = `${row.venue}:${row.market_id}`;
+    if (!uniqueCandidates.has(key)) uniqueCandidates.set(key, row);
+  }
+  const candidates = [...uniqueCandidates.values()].slice(0, 80);
+  const ids = candidates.map((row) => String(row.market_id));
+  const [forecastRes, decisionRes, marketRes] = ids.length
+    ? await Promise.all([
+        db
+          .from("forecasts")
+          .select(
+            "id,candidate_id,venue,market_id,p,m,rationale,counterargument,confidence,prompt_version,model,created_at",
+          )
+          .eq("venue", "polymarket")
+          .in("market_id", ids)
+          .order("created_at", { ascending: false })
+          .limit(1000),
+        db
+          .from("decisions")
+          .select("id,forecast_id,venue,market_id,action,suggested_size_usd,risk_allow,risk_reason,updated_at")
+          .eq("venue", "polymarket")
+          .in("market_id", ids)
+          .order("updated_at", { ascending: false })
+          .limit(1000),
+        db.from("markets").select("venue,market_id,end_time,raw,category").eq("venue", "polymarket").in("market_id", ids),
+      ])
+    : [null, null, null];
+  const forecasts = forecastRes?.data ?? [];
+  const decisions = decisionRes?.data ?? [];
+  const markets = marketRes?.data ?? [];
 
   if (cErr) return c.json({ error: cErr.message, items: [] }, 500);
 
   const marketById = new Map((markets ?? []).map((m) => [`${m.venue}:${m.market_id}`, m]));
-  const forecastByMarket = new Map<string, NonNullable<typeof forecasts>[number]>();
-  for (const f of forecasts ?? []) {
+  const forecastByMarket = new Map<string, (typeof forecasts)[number]>();
+  const rank = (version: string | null | undefined): number => {
+    const v = String(version ?? "");
+    if (v === ACTIVE_PRED_PROMPT_VERSION) return 0;
+    if (v.startsWith("v") && !v.endsWith("-blind")) return 1;
+    if (v.endsWith("-blind")) return 2;
+    return 3;
+  };
+  for (const f of forecasts) {
     const key = `${f.venue}:${f.market_id}`;
-    if (!forecastByMarket.has(key)) forecastByMarket.set(key, f);
+    const current = forecastByMarket.get(key);
+    if (!current || rank(f.prompt_version) < rank(current.prompt_version)) {
+      forecastByMarket.set(key, f);
+    }
   }
   const decisionByForecast = new Map<number, NonNullable<typeof decisions>[number]>();
   for (const d of decisions ?? []) {
@@ -138,7 +175,7 @@ app.get("/api/board", async (c) => {
     const m = forecast?.m ?? row.yes_price ?? null;
     return {
       lane: laneForVenue(row.venue),
-      tag: row.category || market?.category || null,
+      tag: normalizeCategory(market?.category || row.category),
       candidate_id: row.id,
       venue: row.venue,
       market_id: row.market_id,
@@ -161,6 +198,7 @@ app.get("/api/board", async (c) => {
             counterargument: forecast.counterargument,
             confidence: forecast.confidence,
             prompt_version: forecast.prompt_version ?? null,
+            model: forecast.model ?? null,
             created_at: forecast.created_at,
           }
         : null,
@@ -315,7 +353,7 @@ async function fetchChainReturns(
   for (let from = 0; from < 20_000; from += pageSize) {
     const { data, error } = await db
       .from("chain_signals")
-      .select("kind,created_at,ret_1h,ret_4h,ret_24h")
+      .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h")
       .gte("created_at", sinceIso)
       .order("id", { ascending: false })
       .range(from, from + pageSize - 1);
@@ -327,7 +365,7 @@ async function fetchChainReturns(
 }
 
 /** Keep in step with PRED_PROMPT_VERSION / PRED_PROMPT_VARIANT on the Fly runner. */
-const ACTIVE_PRED_PROMPT_VERSION = "v0.1.0";
+const ACTIVE_PRED_PROMPT_VERSION = "v0.2.0";
 
 async function fetchMarketCategories(
   db: ReturnType<typeof supabase>,
@@ -342,7 +380,7 @@ async function fetchMarketCategories(
   );
   for (const { data } of results) {
     for (const m of data ?? []) {
-      if (m.category) out.set(String(m.market_id), String(m.category));
+      if (m.category) out.set(String(m.market_id), normalizeCategory(m.category) ?? "other");
     }
   }
   return out;
@@ -367,6 +405,29 @@ async function fetchBinancePrices(symbols: string[]): Promise<Map<string, number
     // Fall back to cost basis when Binance is unreachable from the edge.
   }
   return out;
+}
+
+async function fetchBuyHoldReturn(symbols: string[], start: number): Promise<number | null> {
+  if (!symbols.length) return null;
+  try {
+    const current = await fetchBinancePrices(symbols);
+    const returns = await Promise.all(
+      symbols.map(async (symbol) => {
+        const res = await fetch(
+          `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}&interval=1h&startTime=${Math.floor(start)}&limit=1`,
+        );
+        if (!res.ok) throw new Error("benchmark unavailable");
+        const data = (await res.json()) as unknown[][];
+        const initial = Number(data[0]?.[1]);
+        const last = current.get(symbol);
+        if (!(initial > 0) || last == null) throw new Error("benchmark unavailable");
+        return last / initial - 1;
+      }),
+    );
+    return returns.reduce((a, b) => a + b, 0) / returns.length;
+  } catch {
+    return null;
+  }
 }
 
 app.get("/api/overview", async (c) => {
@@ -417,7 +478,11 @@ app.get("/api/overview", async (c) => {
     db.from("chain_signals").select("*", { count: "exact", head: true }).gte("created_at", dayIso),
     db.from("candidates").select("*", { count: "exact", head: true }),
     db.from("forecasts").select("*", { count: "exact", head: true }),
-    db.from("outcomes").select("market_id,brier_ai,brier_market,created_at,forecasts(prompt_version,model)"),
+    fetchAllRows(
+      db,
+      "outcomes",
+      "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,market_snapshots(spread),candidates(spread))",
+    ),
     db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
     db.from("exec_controls").select("*").order("strategy"),
     db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
@@ -437,7 +502,7 @@ app.get("/api/overview", async (c) => {
       .limit(120),
     db
       .from("backtest_runs")
-      .select("id,strategy,strategy_version,report,created_at")
+      .select("id,strategy,strategy_version,params,started_at,finished_at,report,created_at")
       .order("id", { ascending: false })
       .limit(30),
     fetchChainReturns(db, sevenDaysIso),
@@ -493,7 +558,7 @@ app.get("/api/overview", async (c) => {
     const mid = String(m.market_id ?? "");
     if (!mid) continue;
     if (m.question) marketQuestions.set(mid, String(m.question));
-    if (m.category) marketCategory.set(mid, String(m.category));
+    if (m.category) marketCategory.set(mid, normalizeCategory(m.category) ?? "other");
   }
   const predYesPrices = new Map<string, number>();
   for (const cand of recentCandidates ?? []) {
@@ -503,7 +568,7 @@ app.get("/api/overview", async (c) => {
       marketQuestions.set(mid, String(cand.question));
     }
     if (cand.category && !marketCategory.has(mid)) {
-      marketCategory.set(mid, String(cand.category));
+      marketCategory.set(mid, normalizeCategory(cand.category) ?? "other");
     }
     if (!predYesPrices.has(mid) && cand.yes_price != null) {
       predYesPrices.set(mid, Number(cand.yes_price));
@@ -516,16 +581,21 @@ app.get("/api/overview", async (c) => {
   const calibrationGroups = groupCalibrationByVersion(outcomes ?? []);
   // Same selection as the Python gate: the active prompt version, newest model.
   const activeGroup = calibrationGroups.find((g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION);
-  const outcomeRows = (outcomes ?? [])
+  const outcomeRows = dedupeOutcomes<Record<string, any>>(outcomes ?? [])
     .filter((r) => {
       const fc = Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts;
       return (
         activeGroup != null &&
-        fc?.prompt_version === activeGroup.prompt_version &&
-        fc?.model === activeGroup.model
+        calibrationArm(fc ?? null).version === activeGroup.prompt_version &&
+        calibrationArm(fc ?? null).model === activeGroup.model
       );
     })
     .map((r) => ({
+      market_id: r.market_id,
+      forecast_id: r.forecast_id,
+      outcome: r.outcome,
+      forecasts: r.forecasts,
+      created_at: r.created_at,
       brier_ai: r.brier_ai,
       brier_market: r.brier_market,
       category:
@@ -564,9 +634,12 @@ app.get("/api/overview", async (c) => {
     const fc = latestFcst.get(mid);
     if (!fc) continue;
     const m = Number(cand.yes_price ?? fc.m);
-    const cat = String(cand.category || marketCategory.get(mid) || "");
-    const bucket = cat && predCal.by_category[cat]?.n >= 10 ? predCal.by_category[cat] : predCal;
-    const pCal = m + bucket.shrinkage_w * (fc.p - m);
+    const cat = String(cand.category || marketCategory.get(mid) || "").trim().toLowerCase();
+    const catBucket = cat ? predCal.by_category[cat] : undefined;
+    const bucket = catBucket && catBucket.status !== "cold_start" ? catBucket : predCal;
+    const weight = predCal.shrinkage_w > 0 ? bucket.shrinkage_w : 0;
+    if (weight <= 0) continue;
+    const pCal = m + weight * (fc.p - m);
     const netEdge = Math.abs(pCal - m) - 0.015;
     if (netEdge > 0) {
       topPositivePred.push({
@@ -589,6 +662,8 @@ app.get("/api/overview", async (c) => {
     positions: positions ?? [],
     dayIso,
   });
+  const predMarks = await loadPredMarks(db, positions ?? []);
+  revaluePredPortfolio(summaryByStrategy, positions ?? [], predMarks);
   const strategyList = Object.values(summaryByStrategy);
   const totalPortfolio = strategyList.reduce(
     (acc, s) => ({
@@ -648,17 +723,25 @@ app.get("/api/overview", async (c) => {
     if (cand.question && !marketQuestions.has(mid)) marketQuestions.set(mid, String(cand.question));
   }
 
+  for (const id of openPredIds) {
+    const mark = predMarks.get(id);
+    if (mark) predYesPrices.set(id, mark.price);
+    else predYesPrices.delete(id);
+  }
   const openPositions = enrichOpenPositions({
     positions: positions ?? [],
     marketQuestions,
     predYesPrices,
     cryptoMarks,
+    predMarkTimes: new Map([...predMarks].map(([id, m]) => [id, m.at])),
   });
 
   // Backtest evidence (with cex_ma <-> cex_ma_paper alias support)
   const latestBacktest = new Map<string, Record<string, unknown>>();
   for (const run of backtestRuns ?? []) {
     const st = String(run.strategy ?? "");
+    const segment = (run.params as Record<string, unknown> | null)?.segment;
+    if (segment && segment !== "full") continue;
     if (st && !latestBacktest.has(st)) latestBacktest.set(st, run);
   }
   const resolveBacktest = (name: string) =>
@@ -730,12 +813,83 @@ app.get("/api/overview", async (c) => {
     },
   };
 
+  const positionOrders = await Promise.all(
+    openPositions.map(async (p) => {
+      const { data } = await db
+        .from("exec_orders")
+        .select("id,strategy,symbol_or_market,mode,side,status,reject_reason,created_at")
+        .eq("strategy", p.strategy)
+        .eq("symbol_or_market", p.symbol_or_market)
+        .eq("mode", p.mode)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      return (data ?? []) as Array<Record<string, unknown>>;
+    }),
+  );
   const alerts = buildDeskAlerts({
     controls: controls ?? [],
     openPositions,
     predCalibration: predCal,
     heartbeats,
+    orders: positionOrders.flat(),
   });
+
+  const buyFills = await fetchAllRows(
+    db,
+    "exec_fills",
+    "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
+  );
+  const cryptoEvaluations = new Map<string, PaperEvaluation>();
+  await Promise.all(
+    (controls ?? [])
+      .filter((ctrl) => String(ctrl.lane || "CRYPTO") === "CRYPTO")
+      .map(async (ctrl) => {
+        const name = String(ctrl.strategy);
+        const stats = cryptoPaperStats(buyFills.data, name);
+        const firstEquity = await db
+          .from("equity_snapshots")
+          .select("ts")
+          .eq("strategy", name)
+          .eq("mode", "paper")
+          .order("ts", { ascending: true })
+          .limit(1);
+        const equityTime = Date.parse(String(firstEquity.data?.[0]?.ts ?? ""));
+        const times = [stats.first, Number.isFinite(equityTime) ? equityTime : null].filter(
+          (t): t is number => t != null,
+        );
+        const start = times.length ? Math.min(...times) : null;
+        const summary = strategyList.find((s) => s.strategy === name);
+        const bankroll = Number(summary?.bankroll_usd ?? ctrl.bankroll_usd ?? 0);
+        const equity = Number(summary?.equity_usd ?? bankroll);
+        let benchmark: number | null = null;
+        if (
+          start != null &&
+          name !== "cex_ma_paper" &&
+          Date.now() - start >= 14 * 86_400_000 &&
+          stats.closed >= 20
+        ) {
+          const symbols = String(ctrl.symbol_whitelist || "BTCUSDT,ETHUSDT")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+          benchmark = await fetchBuyHoldReturn(symbols, start);
+        }
+        const evaluation = evaluateCryptoPaper({
+          strategy: name,
+          start,
+          closed: stats.closed,
+          equity,
+          bankroll,
+          benchmark,
+        });
+        if (buyFills.error) {
+          evaluation.ready = false;
+          evaluation.collecting = true;
+          evaluation.reason = "Paper trade history unavailable";
+        }
+        cryptoEvaluations.set(name, evaluation);
+      }),
+  );
 
   const promotion = (controls ?? []).map((ctrl) => {
     const name = String(ctrl.strategy);
@@ -744,14 +898,22 @@ app.get("/api/overview", async (c) => {
     const run = resolveBacktest(name);
     const rep = (run?.report ?? null) as Record<string, unknown> | null;
     const btTrades = rep?.trades != null ? Number(rep.trades) : 0;
-    const samples = lane === "PRED" ? Math.max(btTrades, predCal.n) : btTrades;
+    const samples = lane === "PRED" ? predCal.n : btTrades;
     const maxDdPct = rep?.max_drawdown != null ? Number(rep.max_drawdown) * 100 : null;
-    const edgeOk = lane === "PRED" ? (predCal.skill ?? -1) > 0 : backtestEdgeOk(rep);
+    const edgeOk =
+      lane === "PRED"
+        ? predCal.status === "calibrated" && predCal.shrinkage_w > 0
+        : backtestEdgeOk(rep);
     const ddOk = maxDdPct == null || maxDdPct <= promo.max_drawdown_pct;
+    const paper = cryptoEvaluations.get(name);
     const stage =
       String(ctrl.mode) === "live"
         ? "LIVE"
-        : samples >= promo.min_samples && ddOk && edgeOk
+        : paper
+          ? paper.ready
+            ? "READY"
+            : "PAPER"
+          : samples >= promo.min_samples && ddOk && edgeOk
           ? "READY"
           : samples > 0
             ? "PAPER"
@@ -767,11 +929,15 @@ app.get("/api/overview", async (c) => {
       limit_drawdown_pct: promo.max_drawdown_pct,
       edge_ok: edgeOk,
       stage,
+      paper_evaluation: paper ?? null,
       last_activity_at: lastActivity.get(name) ?? null,
     };
   });
 
   const recentOrders = collapseRecentOrders(recentOrdersRaw ?? [], marketQuestions).slice(0, 12);
+
+  const invested = cumulativeInvested(buyFills.data, strategyList);
+  const totalInvested = Object.values(invested).reduce((a, b) => a + b, 0);
 
   return c.json({
     generated_at: new Date().toISOString(),
@@ -796,8 +962,14 @@ app.get("/api/overview", async (c) => {
           : null,
     },
     portfolio: {
-      total: totalPortfolio,
-      strategies: strategyList,
+      total: {
+        ...totalPortfolio,
+        invested_usd: buyFills.error ? null : totalInvested,
+      },
+      strategies: strategyList.map((s) => ({
+        ...s,
+        invested_usd: buyFills.error ? null : (invested[s.strategy] ?? 0),
+      })),
       equity_series: equitySeries,
     },
     ai_edge: {
@@ -807,6 +979,7 @@ app.get("/api/overview", async (c) => {
         arms: calibrationGroups.map((g) => ({
           prompt_version: g.prompt_version,
           model: g.model,
+          models: g.models,
           active: g === activeGroup,
           ...g.bucket,
         })),
@@ -876,6 +1049,11 @@ app.get("/api/exec", async (c) => {
     dayIso,
   });
 
+  revaluePredPortfolio(summaryByStrategy, positions ?? [], await loadPredMarks(db, positions ?? []));
+  for (const [name, s] of Object.entries(summaryByStrategy)) {
+    if (name in todayPnlByStrategy) todayPnlByStrategy[name] = s.today_pnl_usd;
+  }
+
   const byLane: Record<
     string,
     {
@@ -935,7 +1113,7 @@ app.get("/api/strategies", async (c) => {
       db.from("exec_controls").select("*"),
       db
         .from("backtest_runs")
-        .select("id,strategy,strategy_version,report,created_at")
+        .select("id,strategy,strategy_version,params,started_at,finished_at,report,created_at")
         .order("id", { ascending: false })
         .limit(50),
     ]);
@@ -944,6 +1122,8 @@ app.get("/api/strategies", async (c) => {
   if (!runsError) {
     for (const run of runs ?? []) {
       const name = String(run.strategy);
+      const segment = (run.params as Record<string, unknown> | null)?.segment;
+      if (segment && segment !== "full") continue;
       if (!latest.has(name)) latest.set(name, run);
     }
   }
@@ -981,31 +1161,88 @@ app.get("/api/equity", async (c) => {
 
 app.get("/api/orders", async (c) => {
   const db = supabase(c.env);
-  const pageSize = 1000;
-  const orders: Record<string, unknown>[] = [];
-  let from = 0;
-  let total: number | null = null;
-  for (;;) {
-    const { data, error, count } = await db
-      .from("exec_orders")
-      .select("*", { count: "exact" })
-      .order("created_at", { ascending: false })
-      .range(from, from + pageSize - 1);
-    if (error) return c.json({ orders: [], total: 0, error: error.message });
-    if (total == null) total = count ?? null;
-    const rows = data ?? [];
-    orders.push(...rows);
-    if (rows.length < pageSize || orders.length >= 20000) break;
-    from += pageSize;
+  const parseIntParam = (raw: string | undefined, fallback: number) => {
+    if (raw == null || raw === "") return fallback;
+    const n = Number(raw);
+    return Number.isInteger(n) ? n : NaN;
+  };
+  const limit = parseIntParam(c.req.query("limit"), 50);
+  const offset = parseIntParam(c.req.query("offset"), 0);
+  const status = c.req.query("status") || "all";
+  if (
+    !Number.isFinite(limit) || limit < 1 || limit > 200 ||
+    !Number.isFinite(offset) || offset < 0 ||
+    !["all", "filled", "rejected"].includes(status)
+  ) {
+    return c.json({ orders: [], total: 0, error: "Invalid pagination or status" }, 400);
   }
-  return c.json({ orders, total: total ?? orders.length });
+  let query = db
+    .from("exec_orders")
+    .select(
+      "id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,created_at," +
+        "signal_p:signal_json->p,signal_m:signal_json->m,signal_question:signal_json->>question",
+      { count: "exact" },
+    );
+  if (status === "filled") query = query.in("status", ["filled", "partial"]);
+  if (status === "rejected") query = query.eq("status", "rejected");
+  const { data, error, count } = await query
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(offset, offset + limit - 1);
+  if (error) return c.json({ orders: [], total: 0, error: error.message });
+
+  const raw = (data ?? []) as unknown as Array<Record<string, unknown>>;
+  const predIds = [
+    ...new Set(
+      raw.filter((o) => o.lane === "PRED").map((o) => String(o.symbol_or_market ?? "")).filter(Boolean),
+    ),
+  ];
+  const titles = new Map<string, string>();
+  if (predIds.length) {
+    const { data: markets } = await db.from("markets").select("market_id,question").in("market_id", predIds);
+    for (const m of markets ?? []) {
+      if (m.question) titles.set(String(m.market_id), String(m.question));
+    }
+  }
+  const orders = raw.map(({ signal_p, signal_m, signal_question, ...o }) => {
+    const signal: Record<string, unknown> = {};
+    if (signal_p != null) signal.p = signal_p;
+    if (signal_m != null) signal.m = signal_m;
+    return {
+      ...o,
+      title: titles.get(String(o.symbol_or_market ?? "")) || signal_question || null,
+      signal_json: signal,
+    };
+  });
+  const total = count ?? offset + orders.length;
+  return c.json({
+    orders,
+    total,
+    limit,
+    offset,
+    has_more: offset + orders.length < total,
+  });
+});
+
+app.get("/api/orders/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Invalid order id" }, 400);
+  const db = supabase(c.env);
+  const { data, error } = await db
+    .from("exec_orders")
+    .select("id,quote_snapshot")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) return c.json({ error: error.message }, 500);
+  if (!data) return c.json({ error: "Order not found" }, 404);
+  return c.json({ id: data.id, quote_snapshot: data.quote_snapshot ?? null });
 });
 
 app.get("/api/backtests", async (c) => {
   const db = supabase(c.env);
   const { data, error } = await db
     .from("backtest_runs")
-    .select("id,strategy,strategy_version,report,created_at")
+    .select("id,strategy,strategy_version,params,started_at,finished_at,report,created_at")
     .order("id", { ascending: false })
     .limit(20);
   if (error) return c.json({ runs: [], error: error.message });
@@ -1107,22 +1344,17 @@ app.get("/api/journal", async (c) => {
 
 app.get("/api/calibration", async (c) => {
   const db = supabase(c.env);
-  const { data } = await db
-    .from("outcomes")
-    .select("brier_ai,brier_market,outcome,created_at,market_id")
-    .order("created_at", { ascending: true });
-  const rows = data ?? [];
+  const { data } = await fetchAllRows(
+    db,
+    "outcomes",
+    "id,forecast_id,brier_ai,brier_market,outcome,created_at,market_id,forecasts(id,created_at,prompt_version,model)",
+  );
+  const rows: Array<Record<string, any>> = data ?? [];
   const n = rows.length;
   const avgAi = n ? rows.reduce((s, r) => s + Number(r.brier_ai), 0) / n : null;
   const avgM = n ? rows.reduce((s, r) => s + Number(r.brier_market), 0) / n : null;
 
-  // Deduped: earliest outcome per market_id (reduces repeat-forecast bias).
-  const firstByMarket = new Map<string, (typeof rows)[number]>();
-  for (const r of rows) {
-    const key = String(r.market_id);
-    if (!firstByMarket.has(key)) firstByMarket.set(key, r);
-  }
-  const deduped = [...firstByMarket.values()];
+  const deduped = dedupeOutcomes(rows);
   const nd = deduped.length;
   const avgAiD = nd ? deduped.reduce((s, r) => s + Number(r.brier_ai), 0) / nd : null;
   const avgMD = nd ? deduped.reduce((s, r) => s + Number(r.brier_market), 0) / nd : null;
@@ -1144,18 +1376,27 @@ app.get("/api/calibration", async (c) => {
 
 app.get("/api/evidence", async (c) => {
   const db = supabase(c.env);
-  const { data, error } = await db
-    .from("outcomes")
-    .select("market_id,outcome,brier_ai,brier_market,created_at,forecasts(p,m,prompt_version,model)")
-    .order("created_at", { ascending: true });
-  const raw = data ?? [];
-  // Same arm as the headline PRED verdict: the active prompt version, newest model.
-  const active = groupCalibrationByVersion(raw).find(
-    (g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION,
+  const { data, error } = await fetchAllRows(
+    db,
+    "outcomes",
+    "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,market_snapshots(spread),candidates(spread))",
   );
+  const raw = dedupeOutcomes<Record<string, unknown>>(data ?? []);
+  const groups = groupCalibrationByVersion(raw);
+  // Same arm as the headline PRED verdict: the active prompt version, newest model.
+  const active = groups.find((g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION);
   const arm = active ? { prompt_version: active.prompt_version, model: active.model } : null;
+  const rows = evidenceRows(raw, arm);
+  const activeShadow = shadowReturns(rows);
   return c.json({
-    ...buildEvidence(evidenceRows(raw, arm)),
+    ...buildEvidence(rows),
+    shadow: activeShadow,
+    shadow_arms: groups.map((g) => ({
+      prompt_version: g.prompt_version,
+      model: g.models?.join(", ") || g.model,
+      active: g === active,
+      ...(g === active ? activeShadow : shadowReturns(evidenceRows(raw, g))),
+    })),
     prompt_version: arm?.prompt_version ?? null,
     model: arm?.model ?? null,
     ...(error ? { error: error.message } : {}),

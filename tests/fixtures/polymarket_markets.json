@@ -11,7 +11,9 @@
     "bestBid": 0.41,
     "bestAsk": 0.43,
     "clobTokenIds": "[\"token-yes\"]",
-    "closed": false
+    "closed": false,
+    "outcomes": "[\"Yes\", \"No\"]",
+    "description": "Resolves Yes if the stated event happens."
   },
   {
     "id": "m2",
@@ -25,7 +27,9 @@
     "bestBid": 0.04,
     "bestAsk": 0.06,
     "clobTokenIds": "[\"token-yes-2\"]",
-    "closed": false
+    "closed": false,
+    "outcomes": "[\"Yes\", \"No\"]",
+    "description": "Resolves Yes if the stated event happens."
   },
   {
     "id": "m3",
@@ -39,7 +43,9 @@
     "closed": true,
     "resolved": true,
     "outcome": "yes",
-    "closedTime": "2020-01-02T00:00:00Z"
+    "closedTime": "2020-01-02T00:00:00Z",
+    "outcomes": "[\"Yes\", \"No\"]",
+    "description": "Resolves Yes if the stated event happens."
   },
   {
     "id": "m4",
@@ -53,6 +59,8 @@
     "bestBid": 0.54,
     "bestAsk": 0.56,
     "clobTokenIds": "[\"token-yes-4\"]",
-    "closed": false
+    "closed": false,
+    "outcomes": "[\"Yes\", \"No\"]",
+    "description": "Resolves Yes if the stated event happens."
   }
 ]

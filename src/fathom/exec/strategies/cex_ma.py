@@ -105,6 +105,8 @@ def _views_to_signals(
     positions: dict[str, dict[str, Any]],
     *,
     sleeve_usd: float,
+    strategy: str = "cex_ma_paper",
+    key_prefix: str = "cex_ma",
 ) -> list[Signal]:
     out: list[Signal] = []
     for view in views:
@@ -131,7 +133,7 @@ def _views_to_signals(
             qty = sized.qty
             out.append(
                 Signal(
-                    strategy="cex_ma_paper",
+                    strategy=strategy,
                     lane="CRYPTO",
                     venue="cex_spot",
                     symbol_or_market=symbol,
@@ -140,7 +142,7 @@ def _views_to_signals(
                     price=price,
                     qty=qty,
                     notional_usd=notional,
-                    signal_key=f"cex_ma:{symbol}:long:{bar_count}:{price:.4f}",
+                    signal_key=f"{key_prefix}:{symbol}:long:{bar_count}:{price:.4f}",
                     quote_age_s=0.0,
                     meta={
                         "bar_count": bar_count,
@@ -152,7 +154,7 @@ def _views_to_signals(
         elif qty_open > 0:
             out.append(
                 Signal(
-                    strategy="cex_ma_paper",
+                    strategy=strategy,
                     lane="CRYPTO",
                     venue="cex_spot",
                     symbol_or_market=symbol,
@@ -161,7 +163,7 @@ def _views_to_signals(
                     price=price,
                     qty=qty_open,
                     notional_usd=qty_open * price,
-                    signal_key=f"cex_ma:{symbol}:flat:{bar_count}:{price:.4f}",
+                    signal_key=f"{key_prefix}:{symbol}:flat:{bar_count}:{price:.4f}",
                     quote_age_s=0.0,
                     meta={
                         "bar_count": bar_count,
@@ -195,7 +197,42 @@ def collect_cex_ma_signals(
             features=EmptyFeatures(),
         )
         views = strategy.on_tick(ctx)
-        return _views_to_signals(views, positions, sleeve_usd=settings.paper_notional_usd)
+        emitted = {str(v.meta.get("symbol")) for v in views}
+        # Retry an exit if the original death cross was missed or its sell was rejected.
+        for symbol, pos in positions.items():
+            if symbol not in settings.paper_symbol_list or symbol in emitted:
+                continue
+            if float(pos.get("qty") or 0) <= 0:
+                continue
+            closes = ctx.data.closes(symbol, strategy.interval, strategy.slow + 1, ctx.now)
+            if len(closes) < strategy.slow + 1:
+                continue
+            fast = sma(closes[-strategy.fast :], strategy.fast)
+            slow = sma(closes[-strategy.slow :], strategy.slow)
+            if fast < slow:
+                views.append(
+                    View(
+                        instrument=f"binance:{symbol}",
+                        kind="target_weight",
+                        value=0.0,
+                        confidence=1.0,
+                        event_key=symbol,
+                        meta={
+                            "symbol": symbol,
+                            "price": closes[-1],
+                            "bar_count": len(closes),
+                            "target": "flat",
+                            "strategy_version": version_for(strategy.name),
+                            "exit_retry": True,
+                        },
+                    )
+                )
+        # Retired from new entries: only close positions this strategy already holds.
+        return [
+            s
+            for s in _views_to_signals(views, positions, sleeve_usd=settings.paper_notional_usd)
+            if s.side == "sell"
+        ]
     finally:
         if owns:
             ad.close()

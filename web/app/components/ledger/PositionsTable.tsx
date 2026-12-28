@@ -2,6 +2,7 @@ import type { OverviewResponse } from "../../api";
 import { fmtNum, fmtSigned } from "../../lib/edge";
 import { cryptoQuotes, openMarket, selectedId } from "../../store";
 import { EmptyState } from "../EmptyState";
+import { MarkTime } from "./MarkTime";
 
 function fmtAge(hours: number | null): string {
   if (hours == null || !Number.isFinite(hours)) return "—";
@@ -58,6 +59,7 @@ export function PositionsTable({ overview }: { overview: OverviewResponse | null
                     <div class="meta">
                       {p.strategy} · qty {fmtNum(p.qty, p.lane === "PRED" ? 1 : 4)}
                     </div>
+                    <MarkTime position={p} />
                   </td>
                   <td>{p.side.toUpperCase()}</td>
                   <td class="num">{fmtNum(p.avg_price, digits)}</td>

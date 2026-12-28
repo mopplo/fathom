@@ -19,10 +19,11 @@ export function ActionAlerts({ alerts }: { alerts: DeskAlert[] }) {
                 type="button"
                 class="alert-jump"
                 onClick={() => {
-                  tab.value = "EVIDENCE";
+                  tab.value =
+                    a.id.startsWith("exit:") || a.id.startsWith("marks:") ? "LEDGER" : "EVIDENCE";
                 }}
               >
-                Evidence
+                {a.id.startsWith("exit:") || a.id.startsWith("marks:") ? "Ledger" : "Evidence"}
               </button>
             ) : null}
           </div>

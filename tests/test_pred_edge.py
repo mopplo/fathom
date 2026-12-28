@@ -41,8 +41,28 @@ def test_pred_edge_emits_when_threshold_met():
             "question": "Will X?",
         }
     ]
-    signals = collect_pred_edge_signals(
+    assert collect_pred_edge_signals(
         settings=settings, conn=_FakeConn(rows), open_markets=set()
+    ) == []
+
+    good = [
+        {"market_id": f"settled-{i}", "brier_ai": 0.1, "brier_market": 0.2,
+         "p": 0.8, "m": 0.5, "spread": 0.02, "outcome": "yes"}
+        for i in range(100)
+    ]
+
+    class _CalibratedConn:
+        def execute(self, sql, *_a, **_k):
+            data = good if "FROM outcomes" in sql else rows
+
+            class R:
+                def fetchall(self_inner):
+                    return data
+
+            return R()
+
+    signals = collect_pred_edge_signals(
+        settings=settings, conn=_CalibratedConn(), open_markets=set()  # type: ignore[arg-type]
     )
     assert len(signals) == 1
     assert signals[0].side == "buy"

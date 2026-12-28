@@ -25,4 +25,8 @@ jobs:
           PAPER_SYMBOLS: ${{ vars.PAPER_SYMBOLS || 'BTCUSDT,ETHUSDT' }}
         run: |
           uv sync
-          uv run fathom-history --backfill-days "${{ github.event.inputs.backfill_days || '0' }}"
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            uv run fathom-history --if-due
+          else
+            uv run fathom-history --backfill-days "${{ github.event.inputs.backfill_days || '0' }}"
+          fi

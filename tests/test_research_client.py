@@ -76,7 +76,15 @@ def test_openrouter_estimate_chat_completions():
             "OPENCODE_CHAT_MODEL": "openrouter/free",
         }
     )
-    client = OpenCodeGoClient(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    from fathom.research.news import GdeltNews
+
+    news = GdeltNews(
+        httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={}))),
+        min_interval_s=0,
+    )
+    client = OpenCodeGoClient(
+        settings, client=httpx.Client(transport=httpx.MockTransport(handler)), news=news
+    )
     cand = Candidate(
         venue="polymarket",
         market_id="m1",
@@ -86,6 +94,7 @@ def test_openrouter_estimate_chat_completions():
         volume_24h=2000,
         hours_to_end=48,
         category="crypto",
+        yes_outcome="Q is true.",
         strategy="polymarket_prob",
         strategy_version="v0.1.0",
     )

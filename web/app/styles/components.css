@@ -100,6 +100,26 @@
   align-content: start;
 }
 .today .ov-card, .ledger .ov-card { min-height: 0; }
+@media (max-width: 700px) {
+  .today, .ledger {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .today > *, .ledger > *,
+  .today-split > *, .desk-portfolio > * {
+    min-width: 0;
+  }
+  .today .desk-table, .ledger .desk-table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .desk-portfolio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ledger-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 .ledger td.reason, .journal td.reason {
   font-family: var(--sans);
   color: var(--muted);
@@ -211,6 +231,60 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
   align-items: start;
+}
+.ev-section,
+.ev-grid-2 > *,
+.ev-section > * {
+  min-width: 0;
+}
+.ev-section .desk-table {
+  table-layout: auto;
+}
+.ev-section .desk-table th,
+.ev-section .desk-table td {
+  padding: 0.45rem 0.5rem;
+  vertical-align: top;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.ev-section .desk-table .cell-sub {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 0.15rem;
+}
+.ev-section .desk-table .stage-chip {
+  white-space: normal;
+  max-width: 100%;
+}
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+.ev-backtests .desk-table {
+  min-width: 60rem;
+}
+@media (max-width: 700px) {
+  .ev-section .desk-table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .ev-section .desk-table th,
+  .ev-section .desk-table td {
+    overflow-wrap: normal;
+    padding: 0.45rem 0.3rem;
+  }
+  .ev-section .desk-table td.num {
+    white-space: nowrap;
+  }
+  .ev-shadow .desk-table,
+  .ev-section .table-scroll .desk-table {
+    display: table;
+    min-width: 40rem;
+  }
+  .ev-section .desk-table .stage-chip {
+    white-space: nowrap;
+  }
 }
 .ev-sub {
   font-size: 0.8rem;

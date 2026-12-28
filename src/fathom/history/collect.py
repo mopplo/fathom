@@ -220,41 +220,54 @@ def clob_book_fetcher(settings: Settings, client: httpx.Client) -> BookFetcher:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from fathom.jobs.periodic import run_history as collect_latest
+    from fathom.jobs.periodic import run_periodic
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="fathom-history")
     parser.add_argument("--backfill-days", type=int, default=0)
     parser.add_argument("--market-limit", type=int, default=60)
+    parser.add_argument(
+        "--if-due",
+        action="store_true",
+        help="Skip if history was collected within the last 15 minutes",
+    )
     args = parser.parse_args(argv)
 
-    settings = get_settings()
-    cex = CexSpotAdapter(settings)
-    client = httpx.Client(timeout=20.0)
-    try:
-        with connection(settings) as conn:
-            job_id = repos.start_job_run(conn, "history")
-            conn.commit()
-            detail = run_history(
-                conn,
-                settings,
-                cex=cex,
-                fetch_book=clob_book_fetcher(settings, client),
-                backfill_days=args.backfill_days,
-                market_limit=args.market_limit,
-            )
-            status = "error" if detail["errors"] else "ok"
-            repos.finish_job_run(
-                conn,
-                job_id,
-                status=status,
-                detail=detail,
-                error="; ".join(detail["errors"]) or None,
-            )
-            conn.commit()
-    finally:
-        client.close()
-        cex.close()
-    logger.info("history done: %s", detail)
-    sys.exit(1 if detail["errors"] else 0)
+    def collect() -> int:
+        if args.backfill_days == 0 and args.market_limit == 60:
+            return collect_latest()
+        settings = get_settings()
+        cex = CexSpotAdapter(settings)
+        client = httpx.Client(timeout=20.0)
+        try:
+            with connection(settings) as conn:
+                job_id = repos.start_job_run(conn, "history")
+                conn.commit()
+                detail = run_history(
+                    conn,
+                    settings,
+                    cex=cex,
+                    fetch_book=clob_book_fetcher(settings, client),
+                    backfill_days=args.backfill_days,
+                    market_limit=args.market_limit,
+                )
+                status = "error" if detail["errors"] else "ok"
+                repos.finish_job_run(
+                    conn,
+                    job_id,
+                    status=status,
+                    detail=detail,
+                    error="; ".join(detail["errors"]) or None,
+                )
+                conn.commit()
+        finally:
+            client.close()
+            cex.close()
+        logger.info("history done: %s", detail)
+        return 1 if detail["errors"] else 0
+
+    sys.exit(run_periodic("history", collect, force=not args.if_due or args.backfill_days > 0))
 
 
 if __name__ == "__main__":

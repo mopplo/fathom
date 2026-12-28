@@ -1,11 +1,14 @@
 import {
+  DEFAULT_SEED,
   benjaminiHochberg,
   median as medianOf,
+  seededRandom,
   medianCi,
   signTestPValueGreater,
   skillCi,
   wilsonCi,
 } from "./stats.ts";
+import { isStaleMark } from "./marks.ts";
 
 export type Lane = "PRED" | "CRYPTO" | "CHAIN";
 
@@ -153,7 +156,7 @@ export type CalibrationBucket = {
   skill_ci_low: number | null;
   skill_ci_high: number | null;
   shrinkage_w: number;
-  status: "cold_start" | "blocked_negative_skill" | "blocked_uncertain" | "calibrated";
+  status: "cold_start" | "blocked_negative_skill" | "blocked_uncertain" | "blocked_unprofitable" | "calibrated";
 };
 
 export type PredCalibrationSummary = CalibrationBucket & {
@@ -170,7 +173,7 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
       skill: null,
       skill_ci_low: null,
       skill_ci_high: null,
-      shrinkage_w: 1.0,
+      shrinkage_w: 0.0,
       status: "cold_start",
     };
   }
@@ -183,7 +186,7 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
   const brierAi = rows.reduce((s, r) => s + r.brier_ai, 0) / n;
   const brierMkt = rows.reduce((s, r) => s + r.brier_market, 0) / n;
   const skill = brierMkt > 1e-9 ? 1.0 - brierAi / brierMkt : 0.0;
-  if (n < 10) {
+  if (n < 100) {
     return {
       n,
       brier_ai: brierAi,
@@ -191,7 +194,7 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
       skill,
       skill_ci_low: ciLow,
       skill_ci_high: ciHigh,
-      shrinkage_w: 1.0,
+      shrinkage_w: 0.0,
       status: "cold_start",
     };
   }
@@ -233,22 +236,54 @@ function calcBucket(rows: Array<{ brier_ai: number; brier_market: number }>): Ca
   };
 }
 
+type CalRow = { brier_ai: number; brier_market: number; category?: string; raw?: Record<string, unknown> };
+
+function shadowTotal(rows: CalRow[]): number {
+  let total = 0;
+  for (const item of rows) {
+    const r = item.raw;
+    if (!r) continue;
+    const fc = forecastOf(r);
+    if (!fc || fc.p == null || fc.m == null) continue;
+    const outcome = String(r.outcome ?? "").toLowerCase();
+    if (outcome !== "yes" && outcome !== "no") continue;
+    const p = Number(fc.p);
+    const m = Number(fc.m);
+    if (!Number.isFinite(p) || !(m > 0 && m < 1)) continue;
+    const spread = forecastSpread(fc);
+    const cost = spread != null ? spread / 2 + (m + spread / 2) * 0.001 : 0.015;
+    const entry = m + cost;
+    if (entry >= 1 || p - entry < 0.08 - 1e-12) continue;
+    total += (outcome === "yes" ? 1 : 0) / entry - 1;
+  }
+  return total;
+}
+
+function gatedBucket(rows: CalRow[]): CalibrationBucket {
+  const bucket = calcBucket(rows);
+  if (bucket.status === "calibrated" && shadowTotal(rows) <= 0) {
+    return { ...bucket, shrinkage_w: 0, status: "blocked_unprofitable" };
+  }
+  return bucket;
+}
+
 export function computePredCalibration(
   rows: Array<Record<string, unknown>>,
 ): PredCalibrationSummary {
-  const clean: Array<{ brier_ai: number; brier_market: number; category: string }> = [];
-  for (const r of rows) {
+  const clean: CalRow[] = [];
+  for (const r of dedupeOutcomes(rows)) {
     const ai = Number(r.brier_ai);
     const mkt = Number(r.brier_market);
     if (!Number.isFinite(ai) || !Number.isFinite(mkt)) continue;
     clean.push({
       brier_ai: ai,
       brier_market: mkt,
-      category: String(r.category || "").trim(),
+      category: String(r.category || "").trim().toLowerCase(),
+      raw: r,
     });
   }
-  const overall = calcBucket(clean);
-  const groups = new Map<string, Array<{ brier_ai: number; brier_market: number }>>();
+  const overall = gatedBucket(clean);
+  const groups = new Map<string, CalRow[]>();
   for (const r of clean) {
     if (!r.category) continue;
     const g = groups.get(r.category) ?? [];
@@ -257,7 +292,15 @@ export function computePredCalibration(
   }
   const byCategory: Record<string, CalibrationBucket> = {};
   for (const [cat, list] of groups.entries()) {
-    byCategory[cat] = calcBucket(list);
+    let bucket = gatedBucket(list);
+    if (overall.shrinkage_w <= 0) {
+      bucket = {
+        ...bucket,
+        shrinkage_w: 0,
+        status: bucket.status === "calibrated" ? overall.status : bucket.status,
+      };
+    }
+    byCategory[cat] = bucket;
   }
   return { ...overall, by_category: byCategory };
 }
@@ -265,29 +308,69 @@ export function computePredCalibration(
 export type CalibrationGroup = {
   prompt_version: string;
   model: string;
+  models?: string[];
   last_at: string | null;
   bucket: CalibrationBucket;
 };
 
+function forecastOf(r: Record<string, unknown>): Record<string, unknown> | null {
+  const fc = Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts;
+  return (fc as Record<string, unknown> | null | undefined) ?? null;
+}
+
+/** v0.2 records the model that actually answered, so its free-router forecasts share one arm. */
+export function calibrationArm(fc: Record<string, unknown> | null): { version: string; model: string } {
+  const version = String(fc?.prompt_version ?? "unknown");
+  const model = String(fc?.model ?? "unknown");
+  return { version, model: version.startsWith("v0.2.") ? "free-router" : model };
+}
+
+/** Earliest settled forecast for each prompt version, model and market. */
+export function dedupeOutcomes<T extends Record<string, unknown>>(rows: T[]): T[] {
+  const order = (r: T): [number, number] => {
+    const fc = forecastOf(r);
+    const t = Date.parse(String(fc?.created_at ?? r.created_at ?? ""));
+    const id = Number(r.forecast_id ?? fc?.id ?? 0);
+    return [Number.isFinite(t) ? t : Number.MAX_SAFE_INTEGER, Number.isFinite(id) ? id : 0];
+  };
+  const sorted = [...rows].sort((a, b) => {
+    const x = order(a);
+    const y = order(b);
+    return x[0] - y[0] || x[1] - y[1];
+  });
+  const seen = new Set<string>();
+  const keep = new Set<T>();
+  for (const r of sorted) {
+    const mid = String(r.market_id ?? "");
+    if (mid) {
+      const arm = calibrationArm(forecastOf(r));
+      const key = JSON.stringify([arm.version, arm.model, mid]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    keep.add(r);
+  }
+  return rows.filter((r) => keep.has(r));
+}
+
 /** Settled outcomes grouped by the prompt version and model that produced the forecast. */
 export function groupCalibrationByVersion(rows: Array<Record<string, unknown>>): CalibrationGroup[] {
-  const groups = new Map<string, { version: string; model: string; last: string | null; rows: Array<{ brier_ai: number; brier_market: number }> }>();
-  for (const r of rows) {
+  const groups = new Map<string, { version: string; model: string; models: Set<string>; last: string | null; rows: CalRow[] }>();
+  for (const r of dedupeOutcomes(rows)) {
     const ai = Number(r.brier_ai);
     const mkt = Number(r.brier_market);
     if (!Number.isFinite(ai) || !Number.isFinite(mkt)) continue;
-    const fc = Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts;
-    const version = String((fc as Record<string, unknown> | null)?.prompt_version ?? "unknown");
-    const model = String((fc as Record<string, unknown> | null)?.model ?? "unknown");
+    const { version, model } = calibrationArm(forecastOf(r));
     const key = `${version}|${model}`;
-    const g = groups.get(key) ?? { version, model, last: null, rows: [] };
-    g.rows.push({ brier_ai: ai, brier_market: mkt });
+    const g = groups.get(key) ?? { version, model, models: new Set<string>(), last: null, rows: [] };
+    g.models.add(String(forecastOf(r)?.model ?? "unknown"));
+    g.rows.push({ brier_ai: ai, brier_market: mkt, raw: r });
     const at = r.created_at ? String(r.created_at) : null;
     if (at && (!g.last || at > g.last)) g.last = at;
     groups.set(key, g);
   }
   return [...groups.values()]
-    .map((g) => ({ prompt_version: g.version, model: g.model, last_at: g.last, bucket: calcBucket(g.rows) }))
+    .map((g) => ({ prompt_version: g.version, model: g.model, models: [...g.models].sort(), last_at: g.last, bucket: gatedBucket(g.rows) }))
     .sort((a, b) => (b.last_at ?? "").localeCompare(a.last_at ?? ""));
 }
 
@@ -351,6 +434,8 @@ export type EnrichedOpenPosition = {
   notional_usd: number;
   unrealized_usd: number;
   age_hours: number | null;
+  mark_at?: string | null;
+  mark_stale?: boolean;
 };
 
 export function enrichOpenPositions({
@@ -358,12 +443,14 @@ export function enrichOpenPositions({
   marketQuestions,
   predYesPrices,
   cryptoMarks,
+  predMarkTimes,
   nowMs = Date.now(),
 }: {
   positions: Array<Record<string, unknown>>;
   marketQuestions: Map<string, string>;
   predYesPrices: Map<string, number>;
   cryptoMarks: Map<string, number>;
+  predMarkTimes?: Map<string, string>;
   nowMs?: number;
 }): EnrichedOpenPosition[] {
   const out: EnrichedOpenPosition[] = [];
@@ -405,6 +492,12 @@ export function enrichOpenPositions({
       notional_usd: mark * qty,
       unrealized_usd: (mark - avg) * qty,
       age_hours: ageHours,
+      ...(lane === "PRED" && predMarkTimes
+        ? {
+            mark_at: predMarkTimes.get(sym) ?? null,
+            mark_stale: isStaleMark(predMarkTimes.get(sym), nowMs),
+          }
+        : {}),
     });
   }
   return out;
@@ -427,6 +520,9 @@ export type ChainCell = {
   net_win_ci: [number, number] | null;
   /** Net median if every vanished pair is counted as a total loss. */
   conservative_net_median: number | null;
+  net_mean?: number | null;
+  /** Net mean if every vanished pair is counted as a total loss. */
+  conservative_net_mean?: number | null;
   /** One-sided sign-test p-value for net median > 0. */
   p_value: number | null;
   /** Survives Benjamini-Hochberg across every kind and horizon, with a positive net majority. */
@@ -471,6 +567,35 @@ export function summarizeChainSignals(
     buckets.set(kind, list);
   }
 
+  const horizonMs: Record<ChainHorizon, number> = {
+    "1h": 3600_000,
+    "4h": 4 * 3600_000,
+    "24h": 24 * 3600_000,
+  };
+  const nonOverlapping = (items: Array<Record<string, unknown>>, h: ChainHorizon) => {
+    const sorted = [...items].sort(
+      (a, b) =>
+        Date.parse(String(a.created_at ?? "")) - Date.parse(String(b.created_at ?? "")) ||
+        Number(a.id ?? 0) - Number(b.id ?? 0),
+    );
+    const until = new Map<string, number>();
+    const kept: Array<Record<string, unknown>> = [];
+    for (const x of sorted) {
+      const pair = String(x.pair_address ?? "");
+      const t = Date.parse(String(x.created_at ?? ""));
+      if (!pair || !Number.isFinite(t)) {
+        kept.push(x);
+        continue;
+      }
+      const key = `${String(x.chain_id ?? "")}:${pair}:${String(x.kind ?? "")}`;
+      const end = until.get(key);
+      if (end != null && t < end) continue;
+      until.set(key, t + horizonMs[h]);
+      kept.push(x);
+    }
+    return kept;
+  };
+
   const cell = (items: Array<Record<string, unknown>>, h: ChainHorizon) => {
     const col = `ret_${h}`;
     const maturity = CHAIN_MATURITY_HOURS[h] * 3600_000;
@@ -501,6 +626,9 @@ export function summarizeChainSignals(
       net_win_rate: n ? positives / n : null,
       net_win_ci: wilsonCi(positives, n),
       conservative_net_median: conservative,
+      net_mean: n ? net.reduce((a, b) => a + b, 0) / n : null,
+      conservative_net_mean:
+        n + missing > 0 ? (net.reduce((a, b) => a + b, 0) - missing) / (n + missing) : null,
       p_value: n ? signTestPValueGreater(positives, negatives) : null,
       significant: false,
     };
@@ -509,10 +637,15 @@ export function summarizeChainSignals(
 
   const out: ChainKindSummary[] = [];
   for (const [kind, items] of buckets.entries()) {
+    const selected = {
+      "1h": nonOverlapping(items, "1h"),
+      "4h": nonOverlapping(items, "4h"),
+      "24h": nonOverlapping(items, "24h"),
+    };
     const cells = {
-      "1h": cell(items, "1h"),
-      "4h": cell(items, "4h"),
-      "24h": cell(items, "24h"),
+      "1h": cell(selected["1h"], "1h"),
+      "4h": cell(selected["4h"], "4h"),
+      "24h": cell(selected["24h"], "24h"),
     } satisfies Record<ChainHorizon, ChainCell>;
     out.push({
       kind,
@@ -520,15 +653,15 @@ export function summarizeChainSignals(
       n_1h: cells["1h"].n,
       mean_ret_1h: cells["1h"].mean,
       median_ret_1h: cells["1h"].median,
-      win_rate_1h: winRate(items, "ret_1h"),
+      win_rate_1h: winRate(selected["1h"], "ret_1h"),
       n_4h: cells["4h"].n,
       mean_ret_4h: cells["4h"].mean,
       median_ret_4h: cells["4h"].median,
-      win_rate_4h: winRate(items, "ret_4h"),
+      win_rate_4h: winRate(selected["4h"], "ret_4h"),
       n_24h: cells["24h"].n,
       mean_ret_24h: cells["24h"].mean,
       median_ret_24h: cells["24h"].median,
-      win_rate_24h: winRate(items, "ret_24h"),
+      win_rate_24h: winRate(selected["24h"], "ret_24h"),
       cells,
     });
   }
@@ -566,6 +699,7 @@ export type EvidenceRow = {
   brier_ai: number;
   brier_market: number;
   created_at: string;
+  spread?: number | null;
 };
 
 /** Settled forecasts from one prompt version and model, oldest first. */
@@ -575,14 +709,14 @@ export function evidenceRows(
 ): EvidenceRow[] {
   if (!arm) return [];
   const out: EvidenceRow[] = [];
-  for (const r of raw) {
+  for (const r of dedupeOutcomes(raw)) {
     const fc = (Array.isArray(r.forecasts) ? r.forecasts[0] : r.forecasts) as
       | Record<string, unknown>
       | null
       | undefined;
-    if (!fc || String(fc.prompt_version) !== arm.prompt_version || String(fc.model) !== arm.model) {
-      continue;
-    }
+    if (!fc) continue;
+    const rowArm = calibrationArm(fc);
+    if (rowArm.version !== arm.prompt_version || rowArm.model !== arm.model) continue;
     const outcome = String(r.outcome ?? "").toLowerCase();
     const p = Number(fc.p);
     const m = Number(fc.m);
@@ -597,9 +731,81 @@ export function evidenceRows(
       brier_ai: ai,
       brier_market: mkt,
       created_at: String(r.created_at ?? ""),
+      spread: forecastSpread(fc),
     });
   }
   return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+function forecastSpread(fc: Record<string, unknown>): number | null {
+  const snap = (Array.isArray(fc.market_snapshots) ? fc.market_snapshots[0] : fc.market_snapshots) as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  const cand = (Array.isArray(fc.candidates) ? fc.candidates[0] : fc.candidates) as
+    | Record<string, unknown>
+    | null
+    | undefined;
+  const raw = snap?.spread ?? cand?.spread ?? fc.spread;
+  if (raw == null) return null;
+  const v = Number(raw);
+  return Number.isFinite(v) && v >= 0 ? v : null;
+}
+
+export type ShadowReturns = {
+  n: number;
+  wins: number;
+  stake_usd: number;
+  pnl_usd: number;
+  total_return: number | null;
+  mean_return: number | null;
+  ci_low: number | null;
+  ci_high: number | null;
+  min_edge: number;
+};
+
+/** Equal-stake YES trades the forecasts would have made. Research only; never written as orders. */
+export function shadowReturns(rows: EvidenceRow[], minEdge = 0.08): ShadowReturns {
+  const stake = 10;
+  const feeRate = 0.001;
+  const returns: number[] = [];
+  let wins = 0;
+  for (const r of rows) {
+    if (!(r.m > 0 && r.m < 1)) continue;
+    const cost = r.spread != null ? r.spread / 2 + (r.m + r.spread / 2) * feeRate : 0.015;
+    const entry = r.m + cost;
+    if (entry >= 1) continue;
+    if (r.p - entry < minEdge - 1e-12) continue;
+    returns.push((r.yes ? 1 : 0) / entry - 1);
+    if (r.yes) wins += 1;
+  }
+  const n = returns.length;
+  const sum = returns.reduce((a, b) => a + b, 0);
+  let ciLow: number | null = null;
+  let ciHigh: number | null = null;
+  if (n > 1) {
+    const rand = seededRandom(DEFAULT_SEED);
+    const draws: number[] = [];
+    for (let i = 0; i < 500; i++) {
+      let s = 0;
+      for (let j = 0; j < n; j++) s += returns[Math.floor(rand() * n)];
+      draws.push(s / n);
+    }
+    draws.sort((a, b) => a - b);
+    ciLow = draws[Math.floor(0.025 * (draws.length - 1))];
+    ciHigh = draws[Math.ceil(0.975 * (draws.length - 1))];
+  }
+  return {
+    n,
+    wins,
+    stake_usd: stake,
+    pnl_usd: sum * stake,
+    total_return: n ? sum / n : null,
+    mean_return: n ? sum / n : null,
+    ci_low: ciLow,
+    ci_high: ciHigh,
+    min_edge: minEdge,
+  };
 }
 
 export type ReliabilityBucket = {
@@ -765,13 +971,47 @@ export function buildDeskAlerts({
   openPositions,
   predCalibration,
   heartbeats,
+  orders,
 }: {
   controls: Array<Record<string, unknown>>;
   openPositions: Array<Record<string, unknown>>;
   predCalibration: PredCalibrationSummary;
   heartbeats: Record<string, { health: string; age_min: number | null; error: string | null }>;
+  orders?: Array<Record<string, unknown>>;
 }): DeskAlert[] {
   const alerts: DeskAlert[] = [];
+
+  const newestOrders = [...(orders ?? [])].sort(
+    (a, b) => Date.parse(String(b.created_at ?? "")) - Date.parse(String(a.created_at ?? "")),
+  );
+  for (const p of openPositions) {
+    const latest = newestOrders.find(
+      (o) =>
+        String(o.strategy) === p.strategy &&
+        String(o.symbol_or_market) === p.symbol_or_market &&
+        (o.mode == null || String(o.mode) === p.mode),
+    );
+    if (latest && latest.side === "sell" && latest.status === "rejected") {
+      alerts.push({
+        id: `exit:${p.strategy}:${p.symbol_or_market}`,
+        level: "bad",
+        lane: String(p.lane),
+        title: `Sell rejected · ${String(p.title)}`,
+        detail: `${String(p.strategy).replace(/_paper$/, "")} tried to exit but the order was rejected (${String(latest.reject_reason || "unknown")}). The position is still open.`,
+      });
+    }
+  }
+
+  const stale = openPositions.filter((p) => p.mark_stale);
+  if (stale.length > 0) {
+    alerts.push({
+      id: "marks:stale",
+      level: "warn",
+      lane: "PRED",
+      title: `${stale.length} ${stale.length === 1 ? "position has" : "positions have"} a stale price`,
+      detail: `Equity uses the last available price for: ${stale.map((p) => p.title).join("; ")}`,
+    });
+  }
 
   for (const ctrl of controls) {
     const strat = String(ctrl.strategy ?? "");

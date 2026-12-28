@@ -19,7 +19,14 @@ def _view(row: dict) -> SimpleNamespace:
     )
 
 
-def mark_open_positions(conn, settings, repos, *, cex_adapter: Any = None) -> dict:
+def mark_open_positions(
+    conn,
+    settings,
+    repos,
+    *,
+    cex_adapter: Any = None,
+    poly_adapter: Any = None,
+) -> dict:
     """Mark CRYPTO and PRED positions (including closed realized PnL) into equity_snapshots.
 
     Price fetches and the equity table are both optional. A failure here must not fail exec.
@@ -61,9 +68,43 @@ def mark_open_positions(conn, settings, repos, *, cex_adapter: Any = None) -> di
             if owns_cex:
                 adapter.close()
 
-    if pred_open and hasattr(repos, "latest_pred_prices"):
+    if pred_open and hasattr(repos, "insert_snapshot"):
+        poly = poly_adapter
+        owns_poly = poly is None
         try:
-            prices.update(repos.latest_pred_prices(conn, pred_open))
+            if poly is None:
+                from fathom.adapters.polymarket import PolymarketAdapter
+
+                poly = PolymarketAdapter(settings)
+            fresh = poly.current_prices(sorted(pred_open))
+            for sym, snap in fresh.items():
+                if snap.yes_price is None:
+                    continue
+                try:
+                    # A savepoint keeps a failed write from aborting the execution transaction.
+                    if conn is not None and hasattr(conn, "transaction"):
+                        with conn.transaction():
+                            repos.insert_snapshot(conn, snap)
+                    else:
+                        repos.insert_snapshot(conn, snap)
+                    prices[sym] = float(snap.yes_price)
+                except Exception:
+                    logger.warning("pred mark snapshot write failed for %s", sym, exc_info=True)
+        except Exception:
+            logger.warning("pred mark fetch failed", exc_info=True)
+        finally:
+            if owns_poly and poly is not None:
+                poly.close()
+        detail["pred_stale"] = len(pred_open - set(prices))
+
+    missing_pred = pred_open - set(prices)
+    if missing_pred and hasattr(repos, "latest_pred_prices"):
+        try:
+            if conn is not None and hasattr(conn, "transaction"):
+                with conn.transaction():
+                    prices.update(repos.latest_pred_prices(conn, missing_pred))
+            else:
+                prices.update(repos.latest_pred_prices(conn, missing_pred))
         except Exception:
             logger.warning("pred mark prices failed", exc_info=True)
 

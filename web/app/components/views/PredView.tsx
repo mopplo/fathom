@@ -141,8 +141,17 @@ export function PredView({
                 >
                   <span class="q">{item.question}</span>
                   <span class="muted cell-clip">{item.tag || "—"}</span>
-                  <span class="muted cell-clip" title={item.forecast?.prompt_version ?? ""}>
-                    {item.forecast ? sourceLabel(item.forecast.prompt_version, true) : "—"}
+                  <span
+                    class="muted cell-clip"
+                    title={
+                      item.forecast
+                        ? [item.forecast.prompt_version, item.forecast.model].filter(Boolean).join(" · ")
+                        : ""
+                    }
+                  >
+                    {item.forecast
+                      ? `${sourceLabel(item.forecast.prompt_version, true)} ${item.forecast.prompt_version ?? ""}`.trim()
+                      : "—"}
                   </span>
                   <span class="num">{fmtNum(mid)}</span>
                   <span class={`num ${delta != null && delta >= 0 ? "ok" : delta != null ? "bad" : ""}`}>

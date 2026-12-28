@@ -8,6 +8,7 @@ from fathom.core.config import Settings
 from fathom.core.models import Candidate
 from fathom.exec.strategies.pred_edge import collect_pred_edge_signals
 from fathom.research.client import OpenCodeGoClient
+from fathom.research.news import NewsResult
 from fathom.research.prompts import (
     BLIND_PROMPT_VERSION,
     ESTIMATE_SYSTEM,
@@ -23,13 +24,13 @@ def test_variant_assignment_is_stable_and_balanced():
     first = [variant_for_market(i) for i in ids]
     assert first == [variant_for_market(i) for i in ids]
     blind = sum(v == "blind" for v in first)
-    assert 800 < blind < 1200
+    assert 300 < blind < 500
     assert set(first) == {"informed", "blind"}
 
 
 def test_prompt_version_mapping_keeps_history_attached_to_informed_arm():
-    assert prompt_version_for("informed") == PROMPT_VERSION == "v0.1.0"
-    assert prompt_version_for("blind") == BLIND_PROMPT_VERSION == "v0.1.0-blind"
+    assert prompt_version_for("informed") == PROMPT_VERSION == "v0.2.0"
+    assert prompt_version_for("blind") == BLIND_PROMPT_VERSION == "v0.2.0-blind"
 
 
 def test_blind_system_prompt_never_mentions_the_market_price():
@@ -58,7 +59,16 @@ def _client(seen: list[dict]) -> OpenCodeGoClient:
     settings = Settings.model_validate(
         {"OPENCODE_API_KEY": "k", "OPENCODE_GO_BASE": "https://openrouter.ai/api/v1"}
     )
-    return OpenCodeGoClient(settings, client=httpx.Client(transport=httpx.MockTransport(handler)))
+    class News:
+        def fetch(self, question):
+            return NewsResult(headlines=["2026-12-28: Forecast calls for rain"])
+
+        def close(self):
+            pass
+
+    return OpenCodeGoClient(
+        settings, client=httpx.Client(transport=httpx.MockTransport(handler)), news=News()
+    )
 
 
 def _candidate() -> Candidate:
@@ -71,6 +81,9 @@ def _candidate() -> Candidate:
         volume_24h=2000,
         hours_to_end=48,
         category="other",
+        yes_outcome="It rains.",
+        resolution_rules="Resolves Yes if rain is recorded.",
+        event_title="Weather",
         strategy="polymarket_prob",
         strategy_version="v0.1.0",
     )
@@ -79,14 +92,14 @@ def _candidate() -> Candidate:
 def test_estimate_defaults_to_informed_prompt_with_price():
     seen: list[dict] = []
     result = _client(seen).estimate(_candidate())
-    assert result.prompt_version == "v0.1.0"
+    assert result.prompt_version == "v0.2.0"
     assert "0.4123" in seen[0]["messages"][1]["content"]
 
 
 def test_blind_estimate_hides_price_and_tags_version():
     seen: list[dict] = []
     result = _client(seen).estimate(_candidate(), variant="blind")
-    assert result.prompt_version == "v0.1.0-blind"
+    assert result.prompt_version == "v0.2.0-blind"
     sent = json.dumps(seen[0]["messages"])
     assert "0.4123" not in sent
     assert "YES price" not in sent
@@ -109,14 +122,21 @@ class _RecordingConn:
 
 def test_pred_edge_loads_only_the_active_prompt_version():
     conn = _RecordingConn()
-    settings = Settings.model_validate({"PRED_PROMPT_VARIANT": "blind"})
+    settings = Settings.model_validate({"PRED_PROMPT_VARIANT": "informed"})
     collect_pred_edge_signals(settings=settings, conn=conn)  # type: ignore[arg-type]
     forecast_sql, forecast_params = next(c for c in conn.calls if "FROM forecasts" in c[0])
     outcome_sql, outcome_params = next(c for c in conn.calls if "FROM outcomes" in c[0])
     assert "prompt_version" in forecast_sql
-    assert forecast_params["prompt_version"] == "v0.1.0-blind"  # type: ignore[index]
+    assert forecast_params["prompt_version"] == "v0.2.0"  # type: ignore[index]
     assert "prompt_version" in outcome_sql
-    assert outcome_params["prompt_version"] == "v0.1.0-blind"  # type: ignore[index]
+    assert outcome_params["prompt_version"] == "v0.2.0"  # type: ignore[index]
+
+
+def test_pred_edge_never_trades_blind_forecasts():
+    conn = _RecordingConn()
+    settings = Settings.model_validate({"PRED_PROMPT_VARIANT": "blind"})
+    assert collect_pred_edge_signals(settings=settings, conn=conn) == []  # type: ignore[arg-type]
+    assert conn.calls == []
 
 
 def test_calibration_model_filter_is_optional():

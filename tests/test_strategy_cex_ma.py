@@ -75,7 +75,7 @@ def _kline(open_ms: int, close: float) -> list:
     return [open_ms, close, close, close, close, 1, open_ms + interval - 1]
 
 
-def test_collect_shell_maps_closed_cross_to_buy_signal():
+def test_collect_shell_no_longer_opens_positions_on_buy_cross():
     now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
     start = now - timedelta(hours=6)
     start_ms = int(start.timestamp() * 1000)
@@ -89,13 +89,7 @@ def test_collect_shell_maps_closed_cross_to_buy_signal():
         PAPER_NOTIONAL_USD=50,
     )
     signals = collect_cex_ma_signals(settings=settings, adapter=adapter, positions={})
-    assert len(signals) == 1
-    sig = signals[0]
-    assert sig.side == "buy"
-    assert sig.strategy == "cex_ma_paper"
-    assert sig.notional_usd == 50
-    assert sig.qty == 5
-    assert sig.signal_key.startswith("cex_ma:BTCUSDT:long:6:")
+    assert signals == []
 
 
 def test_collect_shell_skips_cross_that_is_only_on_the_open_bar():
@@ -113,4 +107,20 @@ def test_collect_shell_skips_cross_that_is_only_on_the_open_bar():
         PAPER_MA_SLOW=5,
         PAPER_NOTIONAL_USD=50,
     )
+    assert collect_cex_ma_signals(settings=settings, adapter=adapter, positions={}) == []
+
+
+def test_collect_retries_exit_while_trend_remains_down():
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    start = now - timedelta(hours=7)
+    start_ms = int(start.timestamp() * 1000)
+    closes = [10, 10, 10, 10, 1, 1, 1]
+    rows = [_kline(start_ms + i * 3_600_000, c) for i, c in enumerate(closes)]
+    adapter = CexSpotAdapter(klines_by_symbol={"BTCUSDT": rows}, symbols=["BTCUSDT"])
+    settings = Settings(PAPER_SYMBOLS="BTCUSDT", PAPER_MA_FAST=2, PAPER_MA_SLOW=5)
+    held = {"BTCUSDT": {"qty": 2.0}}
+    signals = collect_cex_ma_signals(settings=settings, adapter=adapter, positions=held)
+    assert len(signals) == 1
+    assert signals[0].side == "sell"
+    assert signals[0].qty == 2.0
     assert collect_cex_ma_signals(settings=settings, adapter=adapter, positions={}) == []

@@ -194,3 +194,33 @@ def test_book_partial_fill_updates_position_with_filled_qty(monkeypatch):
     assert pos["qty"] == pytest.approx(0.4)
     assert fake.orders[-1]["status"] == "partial"
     assert fake.orders[-1]["quote_snapshot"]["model"] == "book"
+
+
+def test_rejected_exit_is_recorded_once_and_can_retry_same_signal(monkeypatch):
+    fake = FakeRepos()
+    fake.controls["cex_ma_paper"] = {
+        "strategy": "cex_ma_paper",
+        "lane": "CRYPTO",
+        "mode": "paper",
+        "halted": False,
+        "halt_reason": "",
+        "daily_loss_limit_usd": 5.0,
+        "max_order_usd": 50.0,
+        "max_open_positions": 3,
+        "bankroll_usd": 100.0,
+        "symbol_whitelist": "BTCUSDT,ETHUSDT",
+        "cooldown_seconds": 0,
+    }
+    engine = _engine(monkeypatch, fake)
+    assert engine.process_signal(_signal())["status"] == "filled"
+    qty = fake.positions[("cex_ma_paper", "BTCUSDT", "paper")]["qty"]
+    sell = dict(target="flat", side="sell", qty=qty, notional_usd=qty * 120, price=120.0,
+                signal_key="exit-1")
+    first = engine.process_signal(_signal(**sell, quote_age_s=60))
+    second = engine.process_signal(_signal(**sell, quote_age_s=60))
+    assert first["status"] == second["status"] == "rejected"
+    assert len([o for o in fake.orders if o["side"] == "sell"]) == 1
+
+    final = engine.process_signal(_signal(**sell))
+    assert final["status"] == "filled"
+    assert fake.positions[("cex_ma_paper", "BTCUSDT", "paper")]["qty"] == pytest.approx(0)

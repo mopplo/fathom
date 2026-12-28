@@ -64,8 +64,21 @@ def check(
     ):
         return GateReject(reason="daily_loss_limit")
 
-    if intent.notional_usd > controls.max_order_usd + 1e-9:
+    if intent.side == "buy" and intent.notional_usd > controls.max_order_usd + 1e-9:
         return GateReject(reason="max_order_usd")
+
+    if intent.side == "sell":
+        # Exits may exceed the entry-size limit after the position appreciates.
+        held = sum(
+            p.qty
+            for p in positions
+            if p.qty > 0
+            and p.mode == intent.mode
+            and p.symbol_or_market == intent.symbol_or_market
+            and p.strategy == intent.strategy
+        )
+        if intent.qty > held + max(1e-12, abs(held) * 1e-9):
+            return GateReject(reason="insufficient_position")
 
     if intent.qty <= 0 or intent.limit_price <= 0 or intent.notional_usd <= 0:
         return GateReject(reason="invalid_size")

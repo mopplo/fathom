@@ -86,6 +86,22 @@ def test_vol_target_scales_weight():
     assert target.qty == 0.5
 
 
+def _proven_profile():
+    from fathom.research.calibration import CalibrationProfile, CalibrationSummary
+
+    return CalibrationProfile(
+        overall=CalibrationSummary(
+            n=100,
+            mean_brier_ai=0.1,
+            mean_brier_market=0.2,
+            skill=0.5,
+            weight=1.0,
+            status="calibrated",
+        ),
+        by_category={},
+    )
+
+
 def test_pred_strategy_emits_probability_without_sizing():
     ctx = StrategyContext(
         now=datetime(2026, 1, 1, tzinfo=UTC),
@@ -104,11 +120,12 @@ def test_pred_strategy_emits_probability_without_sizing():
                         "spread": 0.01,
                         "hours_to_end": 72,
                         "question": "Q",
-                        "event_key": "election",
-                    }
-                ]
-            }
-        ),
+                            "event_key": "election",
+                        }
+                    ],
+                    "pred_calibration": _proven_profile(),
+                }
+            ),
     )
     views = PredEdgeStrategy().on_tick(ctx)
     assert len(views) == 1

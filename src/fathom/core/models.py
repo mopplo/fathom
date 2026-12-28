@@ -57,6 +57,10 @@ class Candidate(BaseModel):
     passed_rules: list[str] = Field(default_factory=list)
     strategy: str
     strategy_version: str
+    resolution_rules: str | None = None
+    yes_outcome: str | None = None
+    event_title: str | None = None
+    end_time: datetime | None = None
 
 
 class ForecastEstimate(BaseModel):

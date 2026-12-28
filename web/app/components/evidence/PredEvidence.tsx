@@ -172,6 +172,9 @@ export function PredEvidence({
                         <td title={`${arm.prompt_version} · ${arm.model}`}>
                           {sourceLabel(arm.prompt_version)}
                           {arm.active ? <span class="muted"> · trading</span> : null}
+                          <span class="cell-sub muted">
+                            {arm.prompt_version} · {(arm.models ?? [arm.model]).join(", ")}
+                          </span>
                         </td>
                         <td class="num">{arm.n}</td>
                         <td class={`num ${(arm.skill_ci_low ?? -1) > 0 ? "ok" : "muted"}`}>
@@ -193,6 +196,54 @@ export function PredEvidence({
             </>
           )}
         </div>
+      </div>
+
+      <div class="ev-shadow">
+        <div class="ev-sub">Hypothetical YES trades · research only, after costs</div>
+        {(evidence?.shadow_arms ?? []).length === 0 ? (
+          <div class="empty-inline">No settled forecasts yet</div>
+        ) : (
+          <div class="table-scroll">
+            <table class="desk-table">
+              <thead>
+                <tr>
+                  <th>source</th>
+                  <th class="num">trades</th>
+                  <th class="num">total P&amp;L</th>
+                  <th class="num">total return</th>
+                  <th class="num">average / trade</th>
+                  <th class="num">95% range</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...(evidence?.shadow_arms ?? [])]
+                  .sort((a, b) => Number(b.active) - Number(a.active))
+                  .map((s) => (
+                    <tr key={`${s.prompt_version}|${s.model}`}>
+                      <td title={s.model}>
+                        {sourceLabel(s.prompt_version)}
+                        <span class="cell-sub muted">
+                          {s.prompt_version} · {s.model}
+                        </span>
+                      </td>
+                      <td class="num">{s.n}</td>
+                      <td class={`num ${s.pnl_usd > 0 ? "ok" : s.pnl_usd < 0 ? "bad" : ""}`}>
+                        {fmtSigned(s.pnl_usd, 2)}
+                      </td>
+                      <td class="num">{pct(s.total_return)}</td>
+                      <td class="num">{pct(s.mean_return)}</td>
+                      <td class="num">{range(s.ci_low, s.ci_high) ?? "—"}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p class="meta ev-note">
+          Earliest settled forecast per market and version. Buys YES with $10 when the AI is at least 8
+          points above the market after half the spread and fees (1.5% cost when the spread is missing).
+          These trades are never placed as orders.
+        </p>
       </div>
 
       <div class="ev-grid-2">

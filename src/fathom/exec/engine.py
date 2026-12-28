@@ -219,6 +219,14 @@ class ExecutionEngine:
                             "side": legacy["side"],
                         }
             return fn(settings=self.settings, positions=positions)
+        if control_name == "crypto_tsmom_daily":
+            positions = {
+                p["symbol_or_market"]: p
+                for p in self.store.list_exec_positions(
+                    self.conn, strategy=control_name, mode="paper"
+                )
+            }
+            return fn(settings=self.settings, positions=positions)
         if control_name == "pred_edge_paper":
             open_m = self.store.list_open_pred_exec_markets(self.conn, control_name)
             exposure = self.store.get_open_exposure_usd(self.conn)
@@ -249,6 +257,8 @@ class ExecutionEngine:
                 detail["recorded"] += 1
                 continue
             if isinstance(sig, View):
+                continue
+            if sig.strategy == "cex_ma_paper" and sig.side == "buy":
                 continue
             result = self.process_signal(sig, force_mode=force_mode)
             if result.get("status") == "filled":

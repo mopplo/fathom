@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import psycopg
 
+from fathom.adapters.categories import CATEGORIES
 from fathom.core.config import Settings
 from fathom.exec.types import Signal
 from fathom.portfolio.sizer import SizerConfig, size_probability
@@ -37,7 +38,13 @@ class PredEdgeStrategy:
             p_raw = float(row["p"])
             m = float(row["m"])
             category = str(row.get("category") or "")
-            w = profile.weight_for(category) if profile is not None else 1.0
+            if category:
+                category = category.strip().lower()
+                if category not in CATEGORIES:
+                    category = "other"
+            w = profile.weight_for(category) if profile is not None else 0.0
+            if w <= 0.0:
+                continue
             p_cal = shrink_probability(p_raw, m, w)
             out.append(
                 View(
@@ -101,10 +108,15 @@ def _load_calibration_rows(
     try:
         rows = conn.execute(
             """
-            SELECT o.brier_ai, o.brier_market, m.category
+            SELECT o.brier_ai, o.brier_market, m.category,
+                   o.market_id, o.outcome, f.id AS forecast_id,
+                   f.created_at AS forecast_created_at, f.prompt_version, f.model,
+                   f.p, f.m, COALESCE(s.spread, c.spread) AS spread
             FROM outcomes o
             JOIN forecasts f ON f.id = o.forecast_id
             LEFT JOIN markets m ON m.venue = o.venue AND m.market_id = o.market_id
+            LEFT JOIN market_snapshots s ON s.id = f.snapshot_id
+            LEFT JOIN candidates c ON c.id = f.candidate_id
             WHERE f.prompt_version = %(prompt_version)s
               AND (%(model)s::text IS NULL OR f.model = %(model)s)
             """,
@@ -112,13 +124,19 @@ def _load_calibration_rows(
         ).fetchall()
     except Exception:
         return []
-    return [
-        dict(r)
-        for r in rows
-        if isinstance(r, dict)
-        and r.get("brier_ai") is not None
-        and r.get("brier_market") is not None
-    ]
+    out: list[dict] = []
+    for r in rows:
+        if (
+            isinstance(r, dict)
+            and r.get("brier_ai") is not None
+            and r.get("brier_market") is not None
+        ):
+            item = dict(r)
+            cat = str(item.get("category") or "").strip().lower()
+            if cat:
+                item["category"] = cat if cat in CATEGORIES else "other"
+            out.append(item)
+    return out
 
 
 def collect_pred_edge_signals(
@@ -131,6 +149,8 @@ def collect_pred_edge_signals(
     """Compatibility shell: load forecasts + calibration, shrink p toward m, then size."""
     open_markets = open_markets or set()
     prompt_version = prompt_version_for(settings.pred_prompt_variant)
+    if prompt_version.endswith("-blind"):
+        return []
     rows = [dict(row) for row in _load_forecast_rows(conn, prompt_version)]
     profile = build_calibration_profile(
         _load_calibration_rows(conn, prompt_version, settings.pred_calibration_model or None)

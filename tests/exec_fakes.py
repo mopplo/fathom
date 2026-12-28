@@ -122,6 +122,18 @@ class FakeRepos:
                 return o
         return None
 
+    def latest_exec_order_for_symbol(
+        self, _conn: Any, strategy: str, symbol: str, mode: str
+    ) -> dict[str, Any] | None:
+        for o in reversed(self.orders):
+            if (
+                o["strategy"] == strategy
+                and o["symbol_or_market"] == symbol
+                and o["mode"] == mode
+            ):
+                return o
+        return None
+
     def insert_exec_order(
         self,
         _conn: Any,

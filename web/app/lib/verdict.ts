@@ -34,6 +34,11 @@ export function predVerdict(pred: PredVerdictInput | null | undefined, minSample
         tone: "warn",
         text: `Not proven — AI is ${pct(pred.skill)} better, but the 95% range still includes zero. New orders paused.`,
       };
+    case "blocked_unprofitable":
+      return {
+        tone: "warn",
+        text: "Not profitable — hypothetical trades lose money after costs. New orders paused.",
+      };
     case "calibrated":
       return {
         tone: "ok",
@@ -63,6 +68,7 @@ export function skillStatusLabel(status: string, n: number, minN = 10): Verdict 
   if (n < minN || status === "cold_start") return { tone: "muted", text: "Too few" };
   if (status === "blocked_negative_skill") return { tone: "bad", text: "No edge" };
   if (status === "blocked_uncertain") return { tone: "warn", text: "Not proven" };
+  if (status === "blocked_unprofitable") return { tone: "warn", text: "Unprofitable" };
   if (status === "calibrated") return { tone: "ok", text: "Edge" };
   return { tone: "muted", text: status };
 }
@@ -80,12 +86,21 @@ export function strategyStage(row: PromotionRow, now = Date.now()): Stage {
     };
   }
   if (row.stage === "READY") {
-    return { stage: "Edge, waiting", tone: "ok", reason: `Gate passed; switch to live by CLI${halted}` };
+    return { stage: "Edge, waiting", tone: "ok", reason: `${row.paper_evaluation?.reason ?? "Gate passed; switch to live by CLI"}${halted}` };
+  }
+  if (row.paper_evaluation) {
+    const p = row.paper_evaluation;
+    return {
+      stage: p.collecting ? "Collecting" : "No edge",
+      tone: p.collecting ? "muted" : "bad",
+      reason: `${p.reason}${halted}`,
+    };
   }
   const last = row.last_activity_at ? Date.parse(row.last_activity_at) : Number.NaN;
   if (!Number.isFinite(last) || now - last > IDLE_AFTER_MS) {
     return { stage: "Idle", tone: "muted", reason: `No orders or forecasts in 7 days${halted}` };
   }
+  const sampleLabel = row.lane === "CRYPTO" ? "backtest trades" : "samples";
   if (row.samples >= row.min_samples) {
     const ddOver =
       row.max_drawdown_pct != null && row.max_drawdown_pct > row.limit_drawdown_pct
@@ -95,14 +110,14 @@ export function strategyStage(row: PromotionRow, now = Date.now()): Stage {
       return {
         stage: "No edge",
         tone: "bad",
-        reason: `${row.samples}/${row.min_samples} samples, ${ddOver ?? "no edge after costs"}${halted}`,
+        reason: `${row.samples}/${row.min_samples} ${sampleLabel}, ${ddOver ?? "no edge after costs"}${halted}`,
       };
     }
   }
   return {
     stage: "Collecting",
     tone: "muted",
-    reason: `${row.samples}/${row.min_samples} samples${halted}`,
+    reason: `${row.samples}/${row.min_samples} ${sampleLabel}${halted}`,
   };
 }
 
@@ -173,20 +188,31 @@ export function orderReason(order: Record<string, unknown>): string {
   return side || "—";
 }
 
-export type MoneyTotal = { equity_usd: number; today_pnl_usd: number };
+export type MoneyTotal = { equity_usd: number; today_pnl_usd: number; bankroll_usd?: number };
 
 function usd(v: number): string {
   return `$${Math.abs(v).toFixed(2)}`;
+}
+
+export function fmtReturn(pnl: number, base: number | null | undefined): string {
+  if (base == null || base <= 0) return "—";
+  const r = pnl / base;
+  return `${r > 0 ? "+" : r < 0 ? "-" : ""}${(Math.abs(r) * 100).toFixed(2)}%`;
 }
 
 export function moneyVerdict(total: MoneyTotal | null | undefined, nPositions: number): Verdict {
   if (!total) return { tone: "muted", text: "Loading…" };
   const today = total.today_pnl_usd;
   const sign = today > 0 ? "+" : today < 0 ? "-" : "";
+  let account = "";
+  if (total.bankroll_usd != null && total.bankroll_usd > 0) {
+    const net = total.equity_usd - total.bankroll_usd;
+    account = `${net > 0 ? "+" : net < 0 ? "-" : ""}${usd(net)} paper P&L (${fmtReturn(net, total.bankroll_usd)}) · `;
+  }
   return {
     tone: today > 0 ? "ok" : today < 0 ? "bad" : "muted",
     text:
-      `${usd(total.equity_usd)} equity · ${sign}${usd(today)} today · ` +
+      `${usd(total.equity_usd)} equity · ${account}${sign}${usd(today)} today · ` +
       `${nPositions} open position${nPositions === 1 ? "" : "s"}`,
   };
 }

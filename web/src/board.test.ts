@@ -187,27 +187,27 @@ describe("board helpers", () => {
   });
 
   it("computes PRED calibration skill and gates negative skill to weight 0", () => {
-    const rows = Array.from({ length: 66 }, (_, i) => ({
+    const rows = Array.from({ length: 100 }, (_, i) => ({
       brier_ai: 0.226,
       brier_market: 0.193,
       category: i < 20 ? "crypto" : "politics",
     }));
     const cal = computePredCalibration(rows);
-    assert.equal(cal.n, 66);
+    assert.equal(cal.n, 100);
     assert.equal(cal.status, "blocked_negative_skill");
     assert.equal(cal.shrinkage_w, 0);
     assert.ok((cal.skill ?? 0) < 0);
     assert.equal(cal.by_category.crypto.shrinkage_w, 0);
 
     const good = computePredCalibration(
-      Array.from({ length: 30 }, () => ({ brier_ai: 0.16, brier_market: 0.2, category: "macro" })),
+      Array.from({ length: 120 }, () => ({ brier_ai: 0.16, brier_market: 0.2, category: "macro", outcome: "yes", forecasts: { p: 0.8, m: 0.5, spread: 0.02 } })),
     );
     assert.equal(good.status, "calibrated");
-    assert.ok(Math.abs(good.shrinkage_w - 0.5) < 1e-6);
+    assert.ok(Math.abs(good.shrinkage_w - 0.8) < 1e-6);
   });
 
   it("blocks a positive but statistically indistinguishable skill and reports the interval", () => {
-    const market = Array.from({ length: 30 }, (_, i) => 0.15 + (i % 10) * 0.01);
+    const market = Array.from({ length: 100 }, (_, i) => 0.15 + (i % 10) * 0.01);
     // AI is better on average by a hair, but pair by pair it is noise.
     const ai = market.map((m, i) => m + (i % 2 ? 0.12 : -0.12) * ((i % 7) / 7) - 0.004);
     const rows = market.map((m, i) => ({ brier_ai: ai[i], brier_market: m }));
@@ -229,17 +229,18 @@ describe("board helpers", () => {
         brier_ai: ai,
         brier_market: 0.2,
         created_at: at,
-        forecasts: { prompt_version: version, model },
+        outcome: "yes",
+        forecasts: { prompt_version: version, model, p: 0.8, m: 0.5, spread: 0.02 },
       }));
     const groups = groupCalibrationByVersion([
-      ...mk(30, 0.25, "v0.1.0", "kimi-k3", "2026-12-20T00:00:00Z"),
+      ...mk(100, 0.25, "v0.1.0", "kimi-k3", "2026-12-20T00:00:00Z"),
       ...mk(30, 0.3, "v0.1.0-blind", "kimi-k3", "2026-12-21T00:00:00Z"),
-      ...mk(12, 0.1, "qv1", "quant_lognormal", "2026-12-22T00:00:00Z"),
+      ...mk(100, 0.1, "qv1", "quant_lognormal", "2026-12-22T00:00:00Z"),
       { brier_ai: 0.1, brier_market: 0.2, forecasts: null },
       { brier_ai: 0.1, brier_market: 0.2, forecasts: [{ prompt_version: "v0.1.0", model: "kimi-k3" }] },
     ]);
     const byKey = Object.fromEntries(groups.map((g) => [`${g.prompt_version}|${g.model}`, g]));
-    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.n, 31);
+    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.n, 101);
     assert.equal(byKey["v0.1.0-blind|kimi-k3"].bucket.n, 30);
     assert.equal(byKey["qv1|quant_lognormal"].bucket.status, "calibrated");
     assert.equal(byKey["v0.1.0|kimi-k3"].bucket.status, "blocked_negative_skill");

@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import type { PromotionRow } from "../../api";
 import { fmtNum, fmtSigned } from "../../lib/edge";
 import {
+  fmtReturn,
   moneyVerdict,
   orderReason,
   predVerdict,
@@ -13,6 +14,7 @@ import {
 import { cryptoQuotes, drawer, openMarket, overview, selectedId, tab } from "../../store";
 import { ActionAlerts } from "../desk/ActionAlerts";
 import { EmptyState } from "../EmptyState";
+import { MarkTime } from "../ledger/MarkTime";
 
 const PRED_GATE_STRATEGY = "pred_edge_paper";
 const DEFAULT_PRED_MIN_SAMPLES = 100;
@@ -94,6 +96,7 @@ export function TodayPage() {
   const pnlByStrategy = new Map(
     (ov?.portfolio?.strategies ?? []).map((s) => [s.strategy, s.realized_usd + s.unrealized_usd]),
   );
+  const portfolioByStrategy = new Map((ov?.portfolio?.strategies ?? []).map((s) => [s.strategy, s]));
   const staged = promotions.map((row) => ({ row, stage: strategyStage(row) }));
   const active = staged.filter((s) => s.stage.stage !== "Idle");
   const idle = staged.filter((s) => s.stage.stage === "Idle");
@@ -108,9 +111,13 @@ export function TodayPage() {
 
   const strategyRow = ({ row, stage }: { row: PromotionRow; stage: Stage }) => {
     const pnl = pnlByStrategy.get(row.strategy);
+    const pf = portfolioByStrategy.get(row.strategy);
     return (
       <tr key={row.strategy} onClick={() => jumpToEvidence(row.lane)}>
-        <td>{row.strategy.replace(/_paper$/, "")}</td>
+        <td>
+          {row.strategy.replace(/_paper$/, "")}
+          {row.strategy === "cex_ma_paper" ? <span class="cell-sub muted">exit only</span> : null}
+        </td>
         <td class="muted">{row.lane}</td>
         <td>
           <StageChip stage={stage} />
@@ -118,9 +125,15 @@ export function TodayPage() {
         <td class="reason">{stage.reason}</td>
         <td>
           <SampleBar samples={row.samples} min={row.min_samples} />
+          <span class="cell-sub muted">
+            {row.lane === "CRYPTO" ? "backtest" : row.lane === "PRED" ? "settled forecasts" : ""}
+          </span>
         </td>
         <td class={`num ${pnl == null || pnl === 0 ? "muted" : pnl > 0 ? "ok" : "bad"}`}>
           {pnl == null ? "—" : fmtSigned(pnl, 2)}
+          {pf && pf.bankroll_usd > 0 ? (
+            <span class="cell-sub muted">{fmtReturn(pf.equity_usd - pf.bankroll_usd, pf.bankroll_usd)}</span>
+          ) : null}
         </td>
       </tr>
     );
@@ -173,7 +186,7 @@ export function TodayPage() {
                 <th>stage</th>
                 <th>why</th>
                 <th>samples</th>
-                <th class="num">pnl</th>
+                <th class="num">paper pnl / return</th>
               </tr>
             </thead>
             <tbody>
@@ -233,6 +246,7 @@ export function TodayPage() {
                       <td>
                         <div class="pos-title">{p.title}</div>
                         <div class="meta">{p.strategy.replace(/_paper$/, "")}</div>
+                        <MarkTime position={p} />
                       </td>
                       <td>{p.side.toUpperCase()}</td>
                       <td class={`num ${unreal >= 0 ? "ok" : "bad"}`}>{fmtSigned(unreal, 2)}</td>

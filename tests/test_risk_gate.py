@@ -60,11 +60,15 @@ def test_reject_halted():
     assert not d.ok and d.reason.startswith("halted:")
 
 
+def _held(qty: float = 0.001) -> list[PositionView]:
+    return [PositionView("cex_ma_paper", "BTCUSDT", "paper", "long", qty, 50000.0, 0.0)]
+
+
 def test_allow_sell_when_halted():
     d = check(
         _intent(side="sell"),
         controls=_controls(halted=True, halt_reason="kill"),
-        positions=[],
+        positions=_held(),
         today_pnl=0,
     )
     assert d.ok
@@ -74,10 +78,31 @@ def test_allow_sell_when_daily_loss_hit():
     d = check(
         _intent(side="sell"),
         controls=_controls(),
-        positions=[],
+        positions=_held(),
         today_pnl=-5.0,
     )
     assert d.ok
+
+
+def test_allow_full_exit_after_position_appreciates_above_order_limit():
+    d = check(
+        _intent(side="sell", limit_price=60000.0, notional_usd=60.0),
+        controls=_controls(),
+        positions=_held(),
+        today_pnl=0,
+    )
+    assert d.ok
+
+
+def test_reject_sell_larger_than_position():
+    for positions in ([], _held(0.0005)):
+        d = check(
+            _intent(side="sell"),
+            controls=_controls(),
+            positions=positions,
+            today_pnl=0,
+        )
+        assert not d.ok and d.reason == "insufficient_position"
 
 
 def test_reject_whitelist():
