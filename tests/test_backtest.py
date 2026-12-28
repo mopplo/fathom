@@ -171,8 +171,9 @@ def test_backtest_cli_supports_crypto_tsmom_daily(monkeypatch):
             "open_time": start + timedelta(days=i),
             "close_time": start + timedelta(days=i + 1),
             "close": 100.0 + i * 2.0,
+            "open": 100.0 + i * 2.0,
         }
-        for i in range(40)
+        for i in range(80)
     ]
 
     class FakeCtx:
@@ -205,7 +206,7 @@ def test_backtest_cli_supports_crypto_tsmom_daily(monkeypatch):
                 "--from",
                 "2024-01-02",
                 "--to",
-                "2024-02-10",
+                "2024-03-21",
                 "--interval",
                 "1d",
             ]
@@ -302,7 +303,7 @@ def test_backtest_cli_reads_tsmom_lookback_from_config(monkeypatch):
 
     spec = find_spec("crypto_tsmom_daily")
     assert spec is not None
-    patched = dataclasses.replace(spec, params={**spec.params, "lookback": 30})
+    patched = dataclasses.replace(spec, params={**spec.params, "lookbacks": [30]})
     monkeypatch.setattr(cli, "find_spec", lambda _name: patched)
     strategy = cli._build_strategy("crypto_tsmom_daily", ["BTCUSDT"], "1d", cli.get_settings())
     assert strategy.lookback == 30

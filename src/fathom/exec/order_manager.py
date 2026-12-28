@@ -8,6 +8,15 @@ from fathom.exec.idempotency import client_order_id
 from fathom.exec.types import Mode, OrderIntent, PositionView
 from fathom.portfolio.sizer import TargetPosition
 
+RETRYABLE_REJECTIONS = {
+    "quote_unavailable",
+    "stale_quote",
+    "fee_unavailable",
+    "book_insufficient",
+    "ioc_unfilled",
+    "cooldown",
+}
+
 
 def order_from_target(
     target: TargetPosition,
@@ -61,8 +70,31 @@ def submit_intent(
     from fathom.exec.risk_gate import check as risk_check
     from fathom.exec.types import ExecControls
 
+    if mode == "live" and hasattr(repos, "unresolved_live_orders"):
+        unresolved = repos.unresolved_live_orders(engine.conn, intent.strategy)
+        if unresolved:
+            return {
+                "status": "unknown",
+                "reason": "unresolved_live_order",
+                "order_id": unresolved[0]["id"],
+            }
+
     existing = repos.find_exec_order_by_client_id(engine.conn, intent.client_order_id)
-    if existing and intent.side == "sell" and existing.get("status") == "rejected":
+    if (
+        existing
+        and existing.get("status") == "rejected"
+        and hasattr(repos, "latest_exec_order_for_signal")
+    ):
+        latest = repos.latest_exec_order_for_signal(
+            engine.conn, intent.strategy, signal.signal_key, mode
+        )
+        if latest:
+            existing = latest
+    if (
+        existing
+        and existing.get("status") == "rejected"
+        and (intent.side == "sell" or existing.get("reject_reason") in RETRYABLE_REJECTIONS)
+    ):
         # A rejected exit must remain retryable on the same bar.
         retry_key = f"{intent.signal_key}|retry|{uuid.uuid4().hex}"
         intent = replace(intent, client_order_id=client_order_id(intent.strategy, retry_key))
@@ -109,7 +141,27 @@ def submit_intent(
         today_pnl=today_pnl,
         last_order_age_s=last_age,
     )
+    if decision.ok and intent.lane == "PRED" and intent.side == "buy":
+        from fathom.exec.types import GateReject
+
+        if hasattr(repos, "get_open_exposure_usd"):
+            exposure = float(repos.get_open_exposure_usd(engine.conn))
+            limit = min(
+                engine.settings.max_total_exposure_pct,
+                engine.settings.max_unresolved_exposure_pct,
+            ) * engine.settings.bankroll_usd
+            if exposure + intent.notional_usd > limit + 1e-9:
+                decision = GateReject(reason="exposure_cap")
+        forecast_id = intent.meta.get("forecast_id")
+        if decision.ok and forecast_id is not None and hasattr(repos, "forecast_age_hours"):
+            age_h = repos.forecast_age_hours(engine.conn, int(forecast_id))
+            if age_h is None or age_h > 24.0:
+                decision = GateReject(reason="stale_forecast")
     signal_json = {"signal_key": signal.signal_key, **signal.meta}
+    signal_json.pop("book", None)
+    for key in ("signal_price", "quote", "execution_model", "polymarket_fee_rate"):
+        if key in intent.meta:
+            signal_json[key] = intent.meta[key]
     if not decision.ok:
         if hasattr(repos, "latest_exec_order_for_symbol"):
             previous = repos.latest_exec_order_for_symbol(
@@ -173,11 +225,35 @@ def submit_intent(
     engine.conn.commit()
 
     if mode == "live":
-        if engine.live is None:
-            engine.live = BinanceLiveAdapter(engine.settings)
-        result = engine.live.place(intent)
+        try:
+            if engine.live is None:
+                engine.live = BinanceLiveAdapter(engine.settings)
+            result = engine.live.place(intent)
+        except Exception as exc:  # noqa: BLE001 — the exchange may have accepted the order
+            from fathom.exec.types import OrderResult
+
+            result = OrderResult(status="unknown", reject_reason=f"binance_unknown:{exc}")
     else:
         result = engine.paper.place(intent)
+
+    if mode == "live" and result.status not in ("filled", "partial", "rejected"):
+        reason = result.reject_reason or f"order_{result.status}"
+        repos.update_exec_order_status(
+            engine.conn,
+            order_id,
+            status="unknown",
+            reject_reason=reason,
+            venue_order_id=result.venue_order_id,
+        )
+        engine.conn.commit()
+        from fathom.exec.safety import alert
+
+        alert(
+            engine.settings,
+            f"Fathom: live order {order_id} for {intent.strategy} is unknown. "
+            "Further orders are blocked until the exchange confirms it.",
+        )
+        return {"status": "unknown", "reason": reason, "order_id": order_id, "mode": mode}
 
     if result.status == "rejected":
         repos.update_exec_order_status(
@@ -192,6 +268,9 @@ def submit_intent(
         return {"status": "rejected", "reason": result.reject_reason, "order_id": order_id}
 
     db_status = result.status if result.status in ("filled", "partial") else "submitted"
+    extra: dict[str, Any] = {}
+    if (result.raw or {}).get("venue_detail") is not None:
+        extra["venue_detail"] = result.raw["venue_detail"]
     repos.update_exec_order_status(
         engine.conn,
         order_id,
@@ -200,6 +279,7 @@ def submit_intent(
         filled_qty=result.qty,
         fill_model=result.fill_model or None,
         quote_snapshot=(result.raw or {}).get("quote_snapshot"),
+        **extra,
     )
     if result.status in ("filled", "partial") and result.qty > 0:
         fill_realized = engine._apply_fill_to_position(
@@ -211,6 +291,7 @@ def submit_intent(
             qty=result.qty,
             price=result.price,
             fee_usd=result.fee_usd,
+            meta=intent.meta,
         )
         repos.insert_exec_fill(
             engine.conn,

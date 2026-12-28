@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -100,8 +100,8 @@ class Settings(BaseSettings):
     pred_edge_max_notional_usd: float = Field(default=25.0, alias="PRED_EDGE_MAX_NOTIONAL_USD")
 
     exec_live_enabled: bool = Field(default=False, alias="EXEC_LIVE_ENABLED")
-    exec_live_min_paper_days: int = Field(default=14, alias="EXEC_LIVE_MIN_PAPER_DAYS")
-    exec_live_min_closed_trades: int = Field(default=20, alias="EXEC_LIVE_MIN_CLOSED_TRADES")
+    exec_live_min_paper_days: int = Field(default=30, alias="EXEC_LIVE_MIN_PAPER_DAYS")
+    exec_live_min_closed_trades: int = Field(default=5, alias="EXEC_LIVE_MIN_CLOSED_TRADES")
     exec_live_max_order_usd: float = Field(default=10.0, alias="EXEC_LIVE_MAX_ORDER_USD")
     exec_live_tick_seconds: int = Field(default=60, alias="EXEC_LIVE_TICK_SECONDS")
 
@@ -114,6 +114,13 @@ class Settings(BaseSettings):
     chain_volume_spike_ratio: float = Field(default=3.0, alias="CHAIN_VOLUME_SPIKE_RATIO")
     chain_price_move_m5_pct: float = Field(default=8.0, alias="CHAIN_PRICE_MOVE_M5_PCT")
     chain_max_pairs: int = Field(default=80, alias="CHAIN_MAX_PAIRS")
+
+    @model_validator(mode="after")
+    def _register_log_secrets(self) -> "Settings":
+        from fathom.core.redact import register_secret
+
+        register_secret(self.telegram_bot_token)
+        return self
 
     @property
     def blacklist_categories(self) -> set[str]:

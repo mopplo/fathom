@@ -113,17 +113,19 @@ def insert_forecast(
     snapshot_id: int | None,
     strategy: str,
     strategy_version: str,
+    fee_rate: float | None = None,
 ) -> int:
     row = conn.execute(
         """
         INSERT INTO forecasts
           (candidate_id, venue, market_id, p, m, rationale, counterargument, confidence,
            model, prompt_version, tokens_in, tokens_out, cost_usd, snapshot_id,
-           strategy, strategy_version)
+           strategy, strategy_version, fee_rate)
         VALUES
           (%(candidate_id)s, %(venue)s, %(market_id)s, %(p)s, %(m)s, %(rationale)s,
            %(counterargument)s, %(confidence)s, %(model)s, %(prompt_version)s, %(tokens_in)s,
-           %(tokens_out)s, %(cost_usd)s, %(snapshot_id)s, %(strategy)s, %(strategy_version)s)
+           %(tokens_out)s, %(cost_usd)s, %(snapshot_id)s, %(strategy)s, %(strategy_version)s,
+           %(fee_rate)s)
         RETURNING id
         """,
         {
@@ -143,6 +145,7 @@ def insert_forecast(
             "snapshot_id": snapshot_id,
             "strategy": strategy,
             "strategy_version": strategy_version,
+            "fee_rate": fee_rate,
         },
     ).fetchone()
     assert row is not None
@@ -191,21 +194,38 @@ def insert_decision(
 
 
 def get_open_exposure_usd(conn: psycopg.Connection, venue: str | None = None) -> float:
-    if venue:
-        row = conn.execute(
-            """
-            SELECT COALESCE(SUM(notional_usd), 0) AS total
+    """Open prediction-market cost: execution positions plus unsettled manual trades."""
+    row = conn.execute(
+        """
+        SELECT
+          COALESCE((
+            SELECT SUM(qty * avg_price)
+            FROM exec_positions
+            WHERE lane = 'PRED' AND mode = 'paper' AND qty > 0
+          ), 0)
+          +
+          COALESCE((
+            SELECT SUM(notional_usd)
             FROM trades
-            WHERE settled = FALSE AND (%(venue)s IS NULL OR venue = %(venue)s)
-            """,
-            {"venue": venue},
-        ).fetchone()
-    else:
-        row = conn.execute(
-            "SELECT COALESCE(SUM(notional_usd), 0) AS total FROM trades WHERE settled = FALSE"
-        ).fetchone()
+            WHERE settled = FALSE
+              AND (%(venue)s::text IS NULL OR venue = %(venue)s)
+          ), 0) AS total
+        """,
+        {"venue": venue},
+    ).fetchone()
     assert row is not None
     return float(row["total"])
+
+
+def forecast_age_hours(conn: psycopg.Connection, forecast_id: int) -> float | None:
+    row = conn.execute(
+        """
+        SELECT EXTRACT(EPOCH FROM (NOW() - created_at)) / 3600.0 AS age
+        FROM forecasts WHERE id = %s
+        """,
+        (forecast_id,),
+    ).fetchone()
+    return float(row["age"]) if row else None
 
 
 def add_llm_usage(conn: psycopg.Connection, day: date, cost_usd: float, calls: int = 1) -> None:
@@ -335,9 +355,7 @@ def list_unsettled_trade_markets(conn: psycopg.Connection) -> list[dict[str, Any
     return list(rows)
 
 
-def settle_trades(
-    conn: psycopg.Connection, *, venue: str, market_id: str, outcome: str
-) -> int:
+def settle_trades(conn: psycopg.Connection, *, venue: str, market_id: str, outcome: str) -> int:
     from fathom.settle.metrics import trade_pnl
 
     rows = conn.execute(
@@ -585,8 +603,13 @@ def halt_exec_strategy(conn: psycopg.Connection, strategy: str, *, reason: str) 
         UPDATE exec_controls
         SET halted = TRUE, halt_reason = %s, updated_at = NOW()
         WHERE strategy = %s
+          AND NOT (
+            halted
+            AND halt_reason NOT IN ('daily_loss_limit', 'drawdown')
+            AND %s IN ('daily_loss_limit', 'drawdown')
+          )
         """,
-        (reason, strategy),
+        (reason, strategy, reason),
     )
 
 
@@ -688,12 +711,55 @@ def upsert_exec_position(
     )
 
 
+def set_trend_components(
+    conn: psycopg.Connection,
+    strategy: str,
+    symbol: str,
+    mode: str,
+    components: dict[str, float],
+) -> None:
+    conn.execute(
+        """
+        UPDATE exec_positions SET trend_components = %s::jsonb
+        WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
+        """,
+        (json.dumps(components), strategy, symbol, mode),
+    )
+
+
 def find_exec_order_by_client_id(
     conn: psycopg.Connection, client_order_id: str
 ) -> dict[str, Any] | None:
     return conn.execute(
         "SELECT * FROM exec_orders WHERE client_order_id = %s",
         (client_order_id,),
+    ).fetchone()
+
+
+def unresolved_live_orders(conn: psycopg.Connection, strategy: str) -> list[dict[str, Any]]:
+    return list(
+        conn.execute(
+            """
+            SELECT * FROM exec_orders
+            WHERE strategy = %s AND mode = 'live'
+              AND status IN ('pending', 'submitted', 'unknown')
+            ORDER BY id
+            """,
+            (strategy,),
+        ).fetchall()
+    )
+
+
+def latest_exec_order_for_signal(
+    conn: psycopg.Connection, strategy: str, signal_key: str, mode: str
+) -> dict[str, Any] | None:
+    return conn.execute(
+        """
+        SELECT * FROM exec_orders
+        WHERE strategy = %s AND mode = %s AND signal_json ->> 'signal_key' = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (strategy, mode, signal_key),
     ).fetchone()
 
 
@@ -750,6 +816,9 @@ def insert_exec_order(
     ]
     if strategy_version is not None and "strategy_version" in columns:
         fields.append("strategy_version")
+    reset = bool((signal_json or {}).get("paper_reset"))
+    if reset:
+        fields.append("data_flag")
     payload = {
         "client_order_id": client_order_id,
         "strategy": strategy,
@@ -766,6 +835,7 @@ def insert_exec_order(
         "signal_json": json.dumps(signal_json or {}),
         "venue_order_id": venue_order_id,
         "strategy_version": strategy_version or "",
+        "data_flag": "legacy_reset",
     }
     col_sql = ", ".join(fields)
     val_sql = ", ".join(
@@ -808,6 +878,7 @@ def update_exec_order_status(
     filled_qty: float | None = None,
     fill_model: str | None = None,
     quote_snapshot: dict[str, Any] | None = None,
+    venue_detail: dict[str, Any] | None = None,
 ) -> None:
     columns = _exec_order_columns(conn)
     db_status = status
@@ -834,6 +905,9 @@ def update_exec_order_status(
     if quote_snapshot is not None and "quote_snapshot" in columns:
         sets.append("quote_snapshot = %(quote_snapshot)s::jsonb")
         params["quote_snapshot"] = json.dumps(quote_snapshot)
+    if venue_detail is not None and "venue_detail" in columns:
+        sets.append("venue_detail = %(venue_detail)s::jsonb")
+        params["venue_detail"] = json.dumps(venue_detail)
     if db_status in ("submitted", "partial", "filled") and "submitted_at" in columns:
         sets.append("submitted_at = COALESCE(submitted_at, NOW())")
     conn.execute(
@@ -1088,9 +1162,7 @@ def latest_pred_prices(
         (ids, ids),
     ).fetchall()
     return {
-        str(r["market_id"]): float(r["yes_price"])
-        for r in rows
-        if r.get("yes_price") is not None
+        str(r["market_id"]): float(r["yes_price"]) for r in rows if r.get("yes_price") is not None
     }
 
 
@@ -1103,6 +1175,7 @@ def last_order_age_seconds(
         FROM exec_orders
         WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
           AND status IN ('filled', 'submitted', 'pending')
+          AND COALESCE(signal_json ->> 'paper_reset', 'false') <> 'true'
         ORDER BY created_at DESC
         LIMIT 1
         """,
@@ -1462,7 +1535,7 @@ def load_kline_history(
         return list(
             conn.execute(
                 """
-                SELECT open_time, close_time, close
+                SELECT open_time, close_time, close, open
                 FROM kline_history
                 WHERE instrument = %(instrument)s AND interval = %(interval)s
                   AND close_time >= %(start)s AND close_time <= %(end)s
@@ -1487,11 +1560,14 @@ def insert_kline_history(conn: psycopg.Connection, rows: list[dict[str, Any]]) -
     with conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO kline_history (instrument, interval, open_time, close_time, close)
-            VALUES (%(instrument)s, %(interval)s, %(open_time)s, %(close_time)s, %(close)s)
-            ON CONFLICT (instrument, interval, open_time) DO NOTHING
+            INSERT INTO kline_history (instrument, interval, open_time, close_time, close, open)
+            VALUES (%(instrument)s, %(interval)s, %(open_time)s, %(close_time)s, %(close)s,
+                    %(open)s)
+            ON CONFLICT (instrument, interval, open_time) DO UPDATE
+              SET open = EXCLUDED.open
+              WHERE kline_history.open IS NULL AND EXCLUDED.open IS NOT NULL
             """,
-            rows,
+            [{"open": None, **row} for row in rows],
         )
     return len(rows)
 
@@ -1574,4 +1650,3 @@ def insert_backtest_run(
     if row is None:
         return None
     return int(row["id"])
-

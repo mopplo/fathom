@@ -98,6 +98,7 @@ class PolymarketAdapter:
         max_pages: int | None = None,
         page_size: int | None = None,
         now: datetime | None = None,
+        max_hours: float | None = None,
     ) -> list[Market]:
         """Page Gamma markets ordered by volume until enough mid-price names exist."""
         target = target if target is not None else self.settings.scan_target_markets
@@ -117,7 +118,10 @@ class PolymarketAdapter:
             return out
 
         end_min = current.timestamp() + self.settings.min_hours_to_end * 3600
-        end_max = current.timestamp() + self.settings.max_hours_to_end * 3600
+        horizon = self.settings.max_hours_to_end
+        if max_hours is not None:
+            horizon = min(horizon, max_hours)
+        end_max = current.timestamp() + horizon * 3600
         end_date_min = datetime.fromtimestamp(end_min, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         end_date_max = datetime.fromtimestamp(end_max, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 

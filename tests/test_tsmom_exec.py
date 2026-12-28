@@ -33,7 +33,7 @@ def _engine(monkeypatch, fake: FakeRepos, closes: list[float]):
 
 def test_tsmom_buy_is_attributed_to_tsmom(monkeypatch):
     fake = FakeRepos()
-    engine = _engine(monkeypatch, fake, [100.0 + i for i in range(30)])
+    engine = _engine(monkeypatch, fake, [100.0 + i for i in range(70)])
     result = engine.run_strategy("crypto_tsmom_daily", force_mode="paper")
     assert result["fills"] == 1
     assert fake.orders[-1]["strategy"] == "crypto_tsmom_daily"
@@ -54,10 +54,20 @@ def test_tsmom_sells_its_own_position(monkeypatch):
             "avg_price": 100.0,
             "realized_pnl_usd": 0.0,
         }
-    engine = _engine(monkeypatch, fake, [130.0 - i for i in range(30)])
+    engine = _engine(monkeypatch, fake, [200.0 - i for i in range(70)])
     signals = engine.collect_signals("crypto_tsmom_daily")
     assert len(signals) == 1
     assert signals[0].strategy == "crypto_tsmom_daily"
     assert signals[0].side == "sell"
     assert signals[0].qty == 0.2
     assert signals[0].signal_key.startswith("crypto_tsmom_daily:")
+
+
+def test_ensemble_enters_once_and_stores_components(monkeypatch):
+    fake = FakeRepos()
+    engine = _engine(monkeypatch, fake, [100.0 + i for i in range(70)])
+    assert engine.run_strategy("crypto_tsmom_daily", force_mode="paper")["fills"] == 1
+    pos = fake.positions[("crypto_tsmom_daily", "BTCUSDT", "paper")]
+    assert set(pos["trend_components"]) == {"20", "30", "60"}
+    assert all(v > 0 for v in pos["trend_components"].values())
+    assert engine.collect_signals("crypto_tsmom_daily") == []

@@ -6,6 +6,7 @@ import psycopg
 
 from fathom.adapters.categories import CATEGORIES
 from fathom.core.config import Settings
+from fathom.core.fees import polymarket_fee_rate
 from fathom.exec.types import Signal
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.calibration import (
@@ -14,6 +15,7 @@ from fathom.research.calibration import (
     shrink_probability,
 )
 from fathom.research.prompts import prompt_version_for
+from fathom.research.stop import pred_stop_decision
 from fathom.strategy.context import DictFeatures, StrategyContext
 from fathom.strategy.marketdata import MemoryMarketData
 from fathom.strategy.registry import version_for
@@ -62,6 +64,7 @@ class PredEdgeStrategy:
                         "shrinkage_w": w,
                         "m": m,
                         "category": category,
+                        "polymarket_fee_rate": polymarket_fee_rate(row.get("fee_data")),
                         "liquidity": row.get("liquidity"),
                         "spread": row.get("spread"),
                         "hours_to_end": row.get("hours_to_end"),
@@ -85,7 +88,11 @@ def _load_forecast_rows(conn: psycopg.Connection, prompt_version: str) -> list[d
           c.spread,
           c.hours_to_end,
           c.question,
-          m.category
+          m.category,
+          jsonb_build_object(
+            'feesEnabled', m.raw -> 'feesEnabled',
+            'feeSchedule', m.raw -> 'feeSchedule'
+          ) AS fee_data
         FROM forecasts f
         LEFT JOIN LATERAL (
           SELECT liquidity, spread, hours_to_end, question
@@ -96,6 +103,8 @@ def _load_forecast_rows(conn: psycopg.Connection, prompt_version: str) -> list[d
         ) c ON TRUE
         LEFT JOIN markets m ON m.venue = f.venue AND m.market_id = f.market_id
         WHERE f.prompt_version = %(prompt_version)s
+          AND f.created_at > NOW() - INTERVAL '24 hours'
+          AND (m.end_time IS NULL OR m.end_time > NOW())
         ORDER BY f.venue, f.market_id, f.created_at DESC
         """,
         {"prompt_version": prompt_version},
@@ -111,7 +120,16 @@ def _load_calibration_rows(
             SELECT o.brier_ai, o.brier_market, m.category,
                    o.market_id, o.outcome, f.id AS forecast_id,
                    f.created_at AS forecast_created_at, f.prompt_version, f.model,
-                   f.p, f.m, COALESCE(s.spread, c.spread) AS spread
+                   f.p, f.m, f.fee_rate, o.created_at AS settled_at,
+                   COALESCE(s.spread, c.spread) AS spread,
+                   CASE
+                     WHEN s.raw -> 'feesEnabled' IS NOT NULL THEN jsonb_build_object(
+                       'feesEnabled', s.raw -> 'feesEnabled',
+                       'feeSchedule', s.raw -> 'feeSchedule')
+                     ELSE jsonb_build_object(
+                       'feesEnabled', m.raw -> 'feesEnabled',
+                       'feeSchedule', m.raw -> 'feeSchedule')
+                   END AS fee_data
             FROM outcomes o
             JOIN forecasts f ON f.id = o.forecast_id
             LEFT JOIN markets m ON m.venue = o.venue AND m.market_id = o.market_id
@@ -152,9 +170,12 @@ def collect_pred_edge_signals(
     if prompt_version.endswith("-blind"):
         return []
     rows = [dict(row) for row in _load_forecast_rows(conn, prompt_version)]
-    profile = build_calibration_profile(
-        _load_calibration_rows(conn, prompt_version, settings.pred_calibration_model or None)
+    calibration_rows = _load_calibration_rows(
+        conn, prompt_version, settings.pred_calibration_model or None
     )
+    if pred_stop_decision(calibration_rows)["stopped"]:
+        return []
+    profile = build_calibration_profile(calibration_rows)
     ctx = StrategyContext(
         now=datetime.now(UTC),
         data=MemoryMarketData(),
@@ -178,6 +199,7 @@ def collect_pred_edge_signals(
         if not decision.allow or decision.target is None:
             continue
         event_used[event_key] = event_used.get(event_key, 0.0) + decision.size_usd
+        open_exposure_usd += decision.size_usd
         m = float(view.meta["m"])
         out.append(
             Signal(

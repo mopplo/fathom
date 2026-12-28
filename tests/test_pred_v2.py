@@ -64,7 +64,11 @@ def _client(news_handler, seen):
         )
 
     settings = Settings.model_validate(
-        {"OPENCODE_API_KEY": "k", "OPENCODE_GO_BASE": "https://openrouter.ai/api/v1"}
+        {
+            "OPENCODE_API_KEY": "k",
+            "OPENCODE_GO_BASE": "https://openrouter.ai/api/v1",
+            "OPENCODE_CHAT_MODEL": "provider/actual-model:free",
+        }
     )
     return OpenCodeGoClient(
         settings,
@@ -110,6 +114,7 @@ def test_news_failure_still_forecasts_and_records_missing_news():
     )
     assert result.estimate is not None
     assert result.news_status == "error"
+    assert result.prompt_version == "v0.3.0-nonews"
     assert "Unavailable" in seen[0]["messages"][1]["content"]
 
 

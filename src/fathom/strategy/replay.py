@@ -23,6 +23,7 @@ class ReplayMarketData:
         self._inner = MemoryMarketData(quotes=quotes, books=books)
         self._close_times: dict[tuple[str, str], list[datetime]] = {}
         self._closes: dict[tuple[str, str], list[float]] = {}
+        self.bars: dict[tuple[str, str], list[Bar]] = dict(bars or {})
         for key, series in (bars or {}).items():
             ordered = sorted(series, key=lambda bar: _aware(bar.close_time))
             self._close_times[key] = [_aware(bar.close_time) for bar in ordered]

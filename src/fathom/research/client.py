@@ -231,16 +231,28 @@ class OpenCodeGoClient:
             # Free-tier placeholder so budget accounting still ticks lightly
             cost = 0.0
         estimate = parse_estimate_json(text)
+        returned_model = str(data.get("model") or "").strip()
+        configured = self.settings.opencode_chat_model
+        error = None if estimate else "invalid_estimate_json"
+        if is_openrouter_base(self.settings.opencode_go_base):
+            if configured in {"openrouter/free", "openrouter/auto"} or configured.startswith("~"):
+                estimate = None
+                error = "model_not_fixed"
+            elif returned_model != configured:
+                estimate = None
+                error = f"model_mismatch:{returned_model or 'missing'}"
+        if not news.headlines:
+            prompt_version = f"{prompt_version}-nonews"
         return ResearchResult(
             estimate=estimate,
             triaged_in=True,
-            model=str(data.get("model") or "").strip() or self.settings.opencode_chat_model,
+            model=returned_model or configured,
             prompt_version=prompt_version,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             cost_usd=cost,
             raw_text=text,
-            error=None if estimate else "invalid_estimate_json",
+            error=error,
             news_status=news.status,
             news_count=len(news.headlines),
         )

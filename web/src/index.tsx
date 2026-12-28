@@ -1,7 +1,15 @@
 import { Hono } from "hono";
+import {
+  clearOverviewCache,
+  overviewCacheKey,
+  overviewResponse,
+  readOverviewCache,
+  writeOverviewCache,
+} from "./overviewCache";
 import type { Env } from "./env";
 import { supabase } from "./db";
 import { loadPredMarks, revaluePredPortfolio } from "./marks";
+import { CONSERVATIVE_POLYMARKET_RATE, polymarketFee, polymarketFeeRate } from "./fees";
 import {
   cryptoPaperStats,
   evaluateCryptoPaper,
@@ -38,6 +46,32 @@ import {
 } from "./telegram";
 
 const app = new Hono<{ Bindings: Env }>();
+
+app.use("/api/overview", async (c, next) => {
+  if (c.req.method !== "GET") return next();
+  const key = overviewCacheKey(c.req.url);
+  const cached = await readOverviewCache(key);
+  if (cached) return overviewResponse(cached, true);
+  await next();
+  if (c.res.status === 200) {
+    const body = await c.res.clone().text();
+    const write = writeOverviewCache(key, body);
+    try {
+      c.executionCtx.waitUntil(write);
+    } catch {
+      await write;
+    }
+    c.res.headers.set("X-Fathom-Cache", "MISS");
+    c.res.headers.set("Cache-Control", "no-store");
+  }
+});
+
+app.use("*", async (c, next) => {
+  await next();
+  if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.res.status < 400) {
+    await clearOverviewCache(overviewCacheKey(c.req.url));
+  }
+});
 
 function requireFillToken(c: { req: { header: (n: string) => string | undefined }; env: Env }, bodyToken?: string) {
   const header = c.req.header("x-fathom-token") || bodyToken || "";
@@ -145,9 +179,10 @@ app.get("/api/board", async (c) => {
   const rank = (version: string | null | undefined): number => {
     const v = String(version ?? "");
     if (v === ACTIVE_PRED_PROMPT_VERSION) return 0;
-    if (v.startsWith("v") && !v.endsWith("-blind")) return 1;
-    if (v.endsWith("-blind")) return 2;
-    return 3;
+    if (v === `${ACTIVE_PRED_PROMPT_VERSION}-nonews`) return 1;
+    if (v.startsWith("v") && !v.includes("-blind")) return 2;
+    if (v.includes("-blind")) return 3;
+    return 4;
   };
   for (const f of forecasts) {
     const key = `${f.venue}:${f.market_id}`;
@@ -349,23 +384,50 @@ async function fetchChainReturns(
   sinceIso: string,
 ): Promise<Record<string, unknown>[]> {
   const pageSize = 1000;
-  const rows: Record<string, unknown>[] = [];
-  for (let from = 0; from < 20_000; from += pageSize) {
-    const { data, error } = await db
-      .from("chain_signals")
-      .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h")
+  const maxRows = 20_000;
+  const page = async (from: number, withCount = false) => {
+    const query = withCount
+      ? db
+          .from("chain_signals")
+          .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h", {
+            count: "exact",
+          })
+      : db
+          .from("chain_signals")
+          .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h");
+    return await query
       .gte("created_at", sinceIso)
       .order("id", { ascending: false })
       .range(from, from + pageSize - 1);
-    if (error || !data) break;
-    rows.push(...data);
-    if (data.length < pageSize) break;
+  };
+  const first = await page(0, true);
+  if (first.error || !first.data) return [];
+  const rows: Record<string, unknown>[] = [...first.data];
+  if (first.data.length < pageSize) return rows;
+
+  if (first.count != null) {
+    const offsets: number[] = [];
+    for (let from = pageSize; from < Math.min(first.count, maxRows); from += pageSize) {
+      offsets.push(from);
+    }
+    const pages = await Promise.all(offsets.map((from) => page(from)));
+    for (const result of pages) {
+      if (result.error || !result.data) break;
+      rows.push(...result.data);
+    }
+    return rows;
+  }
+  for (let from = pageSize; from < maxRows; from += pageSize) {
+    const result = await page(from);
+    if (result.error || !result.data) break;
+    rows.push(...result.data);
+    if (result.data.length < pageSize) break;
   }
   return rows;
 }
 
 /** Keep in step with PRED_PROMPT_VERSION / PRED_PROMPT_VARIANT on the Fly runner. */
-const ACTIVE_PRED_PROMPT_VERSION = "v0.2.0";
+const ACTIVE_PRED_PROMPT_VERSION = "v0.3.0";
 
 async function fetchMarketCategories(
   db: ReturnType<typeof supabase>,
@@ -437,6 +499,21 @@ app.get("/api/overview", async (c) => {
   const dayIso = todayStart.toISOString();
   const sevenDaysIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
 
+  // Start independent ledger queries alongside the first batch.
+  const buyFillsPromise = fetchAllRows(
+    db,
+    "exec_fills",
+    "id,order_id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
+  );
+  const epochPromise = Promise.resolve(db.from("exec_paper_epochs").select("*"));
+  const gatePromise = Promise.resolve(
+    db.from("exec_live_gates").select("strategy,result,updated_at"),
+  );
+  // Avoid unhandled rejections if an earlier query fails; each promise is awaited below.
+  for (const pending of [buyFillsPromise, epochPromise, gatePromise]) {
+    pending.catch(() => undefined);
+  }
+
   const [
     lastScan,
     lastExecPaper,
@@ -481,13 +558,13 @@ app.get("/api/overview", async (c) => {
     fetchAllRows(
       db,
       "outcomes",
-      "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,market_snapshots(spread),candidates(spread))",
+      "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,fee_rate,market_snapshots(spread),candidates(spread))",
     ),
     db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
     db.from("exec_controls").select("*").order("strategy"),
     db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
     recentSnapshots(db, 1500),
-    db.from("markets").select("market_id,question,category").limit(600),
+    db.from("markets").select("market_id,question,category,feesEnabled:raw->feesEnabled,feeSchedule:raw->feeSchedule").limit(600),
     db
       .from("candidates")
       .select("market_id,question,yes_price,category,created_at")
@@ -554,9 +631,12 @@ app.get("/api/overview", async (c) => {
 
   const marketQuestions = new Map<string, string>();
   const marketCategory = new Map<string, string>();
+  const marketFeeRates = new Map<string, number>();
   for (const m of markets ?? []) {
     const mid = String(m.market_id ?? "");
     if (!mid) continue;
+    const feeRate = polymarketFeeRate(m);
+    if (feeRate != null) marketFeeRates.set(mid, feeRate);
     if (m.question) marketQuestions.set(mid, String(m.question));
     if (m.category) marketCategory.set(mid, normalizeCategory(m.category) ?? "other");
   }
@@ -575,9 +655,78 @@ app.get("/api/overview", async (c) => {
     }
   }
 
+  // These queries depend only on the first batch, so run them concurrently.
+  const earlyOpen = (positions ?? []).filter((p) => Number(p.qty ?? 0) > 0);
+  const earlyPredIds = [
+    ...new Set(
+      earlyOpen.filter((p) => String(p.lane) === "PRED").map((p) => String(p.symbol_or_market)),
+    ),
+  ];
+  const earlyCryptoSymbols = [
+    ...new Set(
+      earlyOpen
+        .filter((p) => String(p.lane) === "CRYPTO")
+        .map((p) => String(p.symbol_or_market)),
+    ),
+  ];
+  const earlySettledIds = [
+    ...new Set((outcomes ?? []).map((r) => String(r.market_id ?? "")).filter(Boolean)),
+  ];
+  const categoriesPromise = fetchMarketCategories(db, earlySettledIds);
+  const predMarksPromise = loadPredMarks(db, positions ?? []);
+  const cryptoMarksPromise = fetchBinancePrices(earlyCryptoSymbols);
+  const openPredCandsPromise = earlyPredIds.length
+    ? Promise.resolve(
+        db
+          .from("candidates")
+          .select("market_id,question,yes_price,created_at")
+          .in("market_id", earlyPredIds)
+          .order("created_at", { ascending: false })
+          .limit(200),
+      )
+    : Promise.resolve({ data: [] as Record<string, unknown>[] });
+  const positionOrdersPromise = Promise.all(
+    earlyOpen.map(async (p) => {
+      const { data } = await db
+        .from("exec_orders")
+        .select("id,strategy,symbol_or_market,mode,side,status,reject_reason,created_at")
+        .eq("strategy", p.strategy)
+        .eq("symbol_or_market", p.symbol_or_market)
+        .eq("mode", p.mode)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      return (data ?? []) as Array<Record<string, unknown>>;
+    }),
+  );
+  const firstEquityPromise = new Map<string, PromiseLike<any>>(
+    (controls ?? [])
+      .filter((ctrl) => String(ctrl.lane || "CRYPTO") === "CRYPTO")
+      .map((ctrl) => [
+        String(ctrl.strategy),
+        Promise.resolve(
+          db
+            .from("equity_snapshots")
+            .select("ts")
+            .eq("strategy", String(ctrl.strategy))
+            .eq("mode", "paper")
+            .order("ts", { ascending: true })
+            .limit(1),
+        ),
+      ]),
+  );
+  for (const pending of [
+    categoriesPromise,
+    predMarksPromise,
+    cryptoMarksPromise,
+    openPredCandsPromise,
+    positionOrdersPromise,
+    ...firstEquityPromise.values(),
+  ]) {
+    Promise.resolve(pending).catch(() => undefined);
+  }
+
   // Categories come from `markets` for every settled market, not just the first 600 listed.
-  const settledIds = [...new Set((outcomes ?? []).map((r) => String(r.market_id ?? "")).filter(Boolean))];
-  const settledCategory = await fetchMarketCategories(db, settledIds);
+  const settledCategory = await categoriesPromise;
   const calibrationGroups = groupCalibrationByVersion(outcomes ?? []);
   // Same selection as the Python gate: the active prompt version, newest model.
   const activeGroup = calibrationGroups.find((g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION);
@@ -640,7 +789,9 @@ app.get("/api/overview", async (c) => {
     const weight = predCal.shrinkage_w > 0 ? bucket.shrinkage_w : 0;
     if (weight <= 0) continue;
     const pCal = m + weight * (fc.p - m);
-    const netEdge = Math.abs(pCal - m) - 0.015;
+    const price = pCal >= m ? m : 1 - m;
+    const rate = marketFeeRates.get(mid) ?? CONSERVATIVE_POLYMARKET_RATE;
+    const netEdge = Math.abs(pCal - m) - polymarketFee(1, price, rate);
     if (netEdge > 0) {
       topPositivePred.push({
         market_id: mid,
@@ -662,7 +813,7 @@ app.get("/api/overview", async (c) => {
     positions: positions ?? [],
     dayIso,
   });
-  const predMarks = await loadPredMarks(db, positions ?? []);
+  const predMarks = await predMarksPromise;
   revaluePredPortfolio(summaryByStrategy, positions ?? [], predMarks);
   const strategyList = Object.values(summaryByStrategy);
   const totalPortfolio = strategyList.reduce(
@@ -704,15 +855,8 @@ app.get("/api/overview", async (c) => {
     ),
   ];
   const [cryptoMarks, openPredCands] = await Promise.all([
-    fetchBinancePrices(openCryptoSymbols),
-    openPredIds.length
-      ? db
-          .from("candidates")
-          .select("market_id,question,yes_price,created_at")
-          .in("market_id", openPredIds)
-          .order("created_at", { ascending: false })
-          .limit(200)
-      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    cryptoMarksPromise,
+    openPredCandsPromise,
   ]);
   const seenOpenPred = new Set<string>();
   for (const cand of openPredCands.data ?? []) {
@@ -813,19 +957,7 @@ app.get("/api/overview", async (c) => {
     },
   };
 
-  const positionOrders = await Promise.all(
-    openPositions.map(async (p) => {
-      const { data } = await db
-        .from("exec_orders")
-        .select("id,strategy,symbol_or_market,mode,side,status,reject_reason,created_at")
-        .eq("strategy", p.strategy)
-        .eq("symbol_or_market", p.symbol_or_market)
-        .eq("mode", p.mode)
-        .order("created_at", { ascending: false })
-        .limit(1);
-      return (data ?? []) as Array<Record<string, unknown>>;
-    }),
-  );
+  const positionOrders = await positionOrdersPromise;
   const alerts = buildDeskAlerts({
     controls: controls ?? [],
     openPositions,
@@ -834,39 +966,50 @@ app.get("/api/overview", async (c) => {
     orders: positionOrders.flat(),
   });
 
-  const buyFills = await fetchAllRows(
-    db,
-    "exec_fills",
-    "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
-  );
+  const [buyFills, epochResult, gateResult] = await Promise.all([
+    buyFillsPromise,
+    epochPromise,
+    gatePromise,
+  ]);
   const cryptoEvaluations = new Map<string, PaperEvaluation>();
+  const gates = new Map<string, Record<string, any>>(
+    (gateResult.data ?? []).map((g: Record<string, any>) => [String(g.strategy), g]),
+  );
+  const epochs = new Map<string, Record<string, any>>(
+    (epochResult.data ?? []).map((e: Record<string, any>) => [String(e.strategy), e]),
+  );
   await Promise.all(
     (controls ?? [])
       .filter((ctrl) => String(ctrl.lane || "CRYPTO") === "CRYPTO")
       .map(async (ctrl) => {
         const name = String(ctrl.strategy);
-        const stats = cryptoPaperStats(buyFills.data, name);
-        const firstEquity = await db
-          .from("equity_snapshots")
-          .select("ts")
-          .eq("strategy", name)
-          .eq("mode", "paper")
-          .order("ts", { ascending: true })
-          .limit(1);
+        const epoch = epochs.get(name);
+        const epochStart = epoch?.started_at ? Date.parse(String(epoch.started_at)) : null;
+        const evaluationFills =
+          name === "crypto_tsmom_daily"
+            ? buyFills.data.filter(
+                (f) => epochStart != null && Date.parse(String(f.created_at ?? "")) >= epochStart,
+              )
+            : buyFills.data;
+        const stats = cryptoPaperStats(evaluationFills, name);
+        const firstEquity = await firstEquityPromise.get(name);
         const equityTime = Date.parse(String(firstEquity.data?.[0]?.ts ?? ""));
         const times = [stats.first, Number.isFinite(equityTime) ? equityTime : null].filter(
           (t): t is number => t != null,
         );
-        const start = times.length ? Math.min(...times) : null;
+        const start =
+          name === "crypto_tsmom_daily" ? epochStart : times.length ? Math.min(...times) : null;
         const summary = strategyList.find((s) => s.strategy === name);
         const bankroll = Number(summary?.bankroll_usd ?? ctrl.bankroll_usd ?? 0);
-        const equity = Number(summary?.equity_usd ?? bankroll);
+        const baseline =
+          name === "crypto_tsmom_daily" ? Number(epoch?.baseline_realized_usd ?? 0) : 0;
+        const equity = Number(summary?.equity_usd ?? bankroll) - baseline;
         let benchmark: number | null = null;
         if (
           start != null &&
           name !== "cex_ma_paper" &&
-          Date.now() - start >= 14 * 86_400_000 &&
-          stats.closed >= 20
+          Date.now() - start >= 30 * 86_400_000 &&
+          stats.closed >= 5
         ) {
           const symbols = String(ctrl.symbol_whitelist || "BTCUSDT,ETHUSDT")
             .split(",")
@@ -881,12 +1024,9 @@ app.get("/api/overview", async (c) => {
           equity,
           bankroll,
           benchmark,
+          gate: gateResult.error ? null : (gates.get(name)?.result ?? null),
+          gateUpdatedAt: gates.get(name)?.updated_at ?? null,
         });
-        if (buyFills.error) {
-          evaluation.ready = false;
-          evaluation.collecting = true;
-          evaluation.reason = "Paper trade history unavailable";
-        }
         cryptoEvaluations.set(name, evaluation);
       }),
   );
@@ -913,8 +1053,6 @@ app.get("/api/overview", async (c) => {
           ? paper.ready
             ? "READY"
             : "PAPER"
-          : samples >= promo.min_samples && ddOk && edgeOk
-          ? "READY"
           : samples > 0
             ? "PAPER"
             : "RESEARCH";
@@ -934,7 +1072,22 @@ app.get("/api/overview", async (c) => {
     };
   });
 
-  const recentOrders = collapseRecentOrders(recentOrdersRaw ?? [], marketQuestions).slice(0, 12);
+  const fillsByOrder = new Map<number, { qty: number; cost: number }>();
+  for (const f of buyFills.data) {
+    if (f.order_id == null) continue;
+    const id = Number(f.order_id);
+    const current = fillsByOrder.get(id) ?? { qty: 0, cost: 0 };
+    current.qty += Number(f.qty || 0);
+    current.cost += Number(f.qty || 0) * Number(f.price || 0);
+    fillsByOrder.set(id, current);
+  }
+  const recentOrders = collapseRecentOrders(
+    (recentOrdersRaw ?? []).map((o: Record<string, any>) => {
+      const f = fillsByOrder.get(Number(o.id));
+      return { ...o, fill_price: f && f.qty > 0 ? f.cost / f.qty : null };
+    }),
+    marketQuestions,
+  ).slice(0, 12);
 
   const invested = cumulativeInvested(buyFills.data, strategyList);
   const totalInvested = Object.values(invested).reduce((a, b) => a + b, 0);
@@ -1179,8 +1332,8 @@ app.get("/api/orders", async (c) => {
   let query = db
     .from("exec_orders")
     .select(
-      "id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,created_at," +
-        "signal_p:signal_json->p,signal_m:signal_json->m,signal_question:signal_json->>question",
+      "id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,created_at,data_flag," +
+        "exec_fills(price,qty),signal_p:signal_json->p,signal_m:signal_json->m,signal_question:signal_json->>question",
       { count: "exact" },
     );
   if (status === "filled") query = query.in("status", ["filled", "partial"]);
@@ -1204,12 +1357,20 @@ app.get("/api/orders", async (c) => {
       if (m.question) titles.set(String(m.market_id), String(m.question));
     }
   }
-  const orders = raw.map(({ signal_p, signal_m, signal_question, ...o }) => {
+  const orders = raw.map(({ signal_p, signal_m, signal_question, exec_fills, ...o }) => {
     const signal: Record<string, unknown> = {};
     if (signal_p != null) signal.p = signal_p;
     if (signal_m != null) signal.m = signal_m;
+    const fills = (Array.isArray(exec_fills) ? exec_fills : exec_fills ? [exec_fills] : []) as Array<{
+      price: number;
+      qty: number;
+    }>;
+    const filledQty = fills.reduce((a, f) => a + Number(f.qty || 0), 0);
+    const fillPrice =
+      filledQty > 0 ? fills.reduce((a, f) => a + Number(f.price) * Number(f.qty), 0) / filledQty : null;
     return {
       ...o,
+      fill_price: fillPrice,
       title: titles.get(String(o.symbol_or_market ?? "")) || signal_question || null,
       signal_json: signal,
     };
@@ -1379,7 +1540,7 @@ app.get("/api/evidence", async (c) => {
   const { data, error } = await fetchAllRows(
     db,
     "outcomes",
-    "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,market_snapshots(spread),candidates(spread))",
+    "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,fee_rate,market_snapshots(spread),candidates(spread))",
   );
   const raw = dedupeOutcomes<Record<string, unknown>>(data ?? []);
   const groups = groupCalibrationByVersion(raw);

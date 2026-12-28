@@ -116,7 +116,7 @@ export function OrdersBlotter() {
               const id = String(o.id);
               const open = openId === id;
               const status = String(o.status ?? "");
-              const px = Number(o.limit_price);
+              const px = Number(o.fill_price ?? o.limit_price);
               return (
                 <Fragment key={id}>
                   <tr class={open ? "active" : ""} onClick={() => setOpenId(open ? "" : id)}>
@@ -128,6 +128,15 @@ export function OrdersBlotter() {
                     <td class={status === "filled" ? "ok" : status === "rejected" ? "bad" : "muted"}>
                       {status}
                       {o.reject_reason ? <span class="muted"> · {String(o.reject_reason)}</span> : null}
+                      {o.data_flag === "legacy_price" ? (
+                        <span class="muted" title="Simulated before current order-book pricing; retained for history">
+                          {" "}· legacy price
+                        </span>
+                      ) : o.data_flag === "legacy_reset" ? (
+                        <span class="muted" title="Closed a legacy position to start a new paper evaluation">
+                          {" "}· reset close
+                        </span>
+                      ) : null}
                     </td>
                     <td class="num">{fmtNum(Number(o.qty), 4)}</td>
                     <td class="num">{fmtNum(px, px >= 100 ? 2 : 4)}</td>

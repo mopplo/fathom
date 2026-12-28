@@ -20,7 +20,7 @@ RUN pip install --upgrade pip \
   && pip install ".[live]"
 
 # Defaults: paper loop (safe). Override with EXEC_ARGS for live.
-ENV EXEC_ARGS="--mode paper --strategies cex_ma,pred_edge --loop" \
+ENV EXEC_ARGS="--mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge --loop" \
     EXEC_LIVE_ENABLED=0 \
     BINANCE_TESTNET=1 \
     FATHOM_STRATEGIES=/app/config/strategies.toml

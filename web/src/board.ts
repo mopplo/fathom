@@ -9,6 +9,7 @@ import {
   wilsonCi,
 } from "./stats.ts";
 import { isStaleMark } from "./marks.ts";
+import { CONSERVATIVE_POLYMARKET_RATE, forecastFeeRate, shadowEntry } from "./fees.ts";
 
 export type Lane = "PRED" | "CRYPTO" | "CHAIN";
 
@@ -251,8 +252,7 @@ function shadowTotal(rows: CalRow[]): number {
     const m = Number(fc.m);
     if (!Number.isFinite(p) || !(m > 0 && m < 1)) continue;
     const spread = forecastSpread(fc);
-    const cost = spread != null ? spread / 2 + (m + spread / 2) * 0.001 : 0.015;
-    const entry = m + cost;
+    const entry = shadowEntry(m, spread, forecastFeeRate(fc));
     if (entry >= 1 || p - entry < 0.08 - 1e-12) continue;
     total += (outcome === "yes" ? 1 : 0) / entry - 1;
   }
@@ -700,6 +700,7 @@ export type EvidenceRow = {
   brier_market: number;
   created_at: string;
   spread?: number | null;
+  fee_rate?: number;
 };
 
 /** Settled forecasts from one prompt version and model, oldest first. */
@@ -732,6 +733,7 @@ export function evidenceRows(
       brier_market: mkt,
       created_at: String(r.created_at ?? ""),
       spread: forecastSpread(fc),
+      fee_rate: forecastFeeRate(fc),
     });
   }
   return out.sort((a, b) => a.created_at.localeCompare(b.created_at));
@@ -767,13 +769,11 @@ export type ShadowReturns = {
 /** Equal-stake YES trades the forecasts would have made. Research only; never written as orders. */
 export function shadowReturns(rows: EvidenceRow[], minEdge = 0.08): ShadowReturns {
   const stake = 10;
-  const feeRate = 0.001;
   const returns: number[] = [];
   let wins = 0;
   for (const r of rows) {
     if (!(r.m > 0 && r.m < 1)) continue;
-    const cost = r.spread != null ? r.spread / 2 + (r.m + r.spread / 2) * feeRate : 0.015;
-    const entry = r.m + cost;
+    const entry = shadowEntry(r.m, r.spread, r.fee_rate ?? CONSERVATIVE_POLYMARKET_RATE);
     if (entry >= 1) continue;
     if (r.p - entry < minEdge - 1e-12) continue;
     returns.push((r.yes ? 1 : 0) / entry - 1);

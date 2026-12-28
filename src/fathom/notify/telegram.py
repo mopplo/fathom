@@ -45,7 +45,7 @@ class TelegramNotifier:
                 "parse_mode": "HTML",
             },
         )
-        resp.raise_for_status()
+        _raise_for_status(resp)
         return resp.json()
 
     def send_candidate(
@@ -90,5 +90,16 @@ class TelegramNotifier:
         }
         url = f"https://api.telegram.org/bot{self.settings.telegram_bot_token}/sendMessage"
         resp = self._http().post(url, json=payload)
-        resp.raise_for_status()
+        _raise_for_status(resp)
         return resp.json()
+
+
+def _raise_for_status(resp: httpx.Response) -> None:
+    from fathom.core.redact import redact
+
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise httpx.HTTPStatusError(
+            redact(str(exc)), request=exc.request, response=exc.response
+        ) from None

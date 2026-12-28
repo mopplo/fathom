@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from fathom.core.config import Settings
+from fathom.core.fees import polymarket_fee
 from fathom.risk.sizing import evaluate_risk
 from fathom.strategy.view import View
 
@@ -93,12 +94,20 @@ def size_probability(
     if hours is None or float(hours) < config.min_hours:
         return _reject("hours", m)
 
-    net = edge_after_cost(view.value, m, spread_f, config.fee_rate)
+    fee_per_share = config.fee_rate
+    if "polymarket_fee_rate" in view.meta:
+        rate = view.meta.get("polymarket_fee_rate")
+        if rate is None:
+            return _reject("fee_unavailable", m)
+        entry = m + (spread_f or 0.0) / 2.0
+        fee_per_share = polymarket_fee(1.0, entry, float(rate))
+
+    net = edge_after_cost(view.value, m, spread_f, fee_per_share)
     if net < config.min_edge:
         return _reject("no_edge_after_cost", m)
 
     half_spread = (spread_f or 0.0) / 2.0
-    m_eff = m + half_spread + config.fee_rate
+    m_eff = m + half_spread + fee_per_share
     if m_eff <= 0 or m_eff >= 1:
         return _reject("invalid_probabilities", m)
 

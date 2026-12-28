@@ -3,12 +3,12 @@
 Paper 可以继续放在 GitHub Actions。本文说明如何跑一个**常驻**进程：
 
 ```bash
-fathom-exec --mode paper --strategies cex_ma,pred_edge --loop
+fathom-exec --mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge --loop
 # 之后再开：
-fathom-exec --live --strategies cex_ma --loop
+fathom-exec --live --strategies crypto_tsmom_daily --loop
 ```
 
-Cloudflare Worker + Supabase 不用动。这台机器只负责定时 tick 循环。
+部署前按文件名顺序在 Supabase 执行尚未应用的 `supabase/migrations`。看板或接口有改动时，同时部署 Cloudflare Worker。
 
 ## 怎么选
 
@@ -22,6 +22,14 @@ Cloudflare Worker + Supabase 不用动。这台机器只负责定时 tick 循环
 **建议：** 先用 **Fly 跑 paper 循环**（先别放 Binance key）。通过 paper 门槛 + testnet 后再开 live。若嫌 Fly 要绑卡，再上 Oracle。
 
 ---
+
+## 当前策略
+
+| 策略 | 用途 |
+|------|------|
+| `crypto_tsmom_daily` | 主要策略。20、30、60 天日线趋势信号等权，每天 UTC 00:01 后运行一次，运行记录保存在 `exec_daily_runs`。模拟单上限 $50，实盘单上限 $10。 |
+| `cex_ma` | 旧移动平均策略，只平仓。 |
+| `pred_edge` | Polymarket 模拟研究，使用固定免费模型和 v0.3.0 提示词，不支持实盘。 |
 
 ## 共用环境变量
 
@@ -41,7 +49,7 @@ EXEC_LIVE_ENABLED=1
 BINANCE_API_KEY=...
 BINANCE_API_SECRET=...
 BINANCE_TESTNET=1              # 验证前一直开 testnet
-EXEC_ARGS=--live --strategies cex_ma --loop
+EXEC_ARGS=--live --strategies crypto_tsmom_daily --loop
 ```
 
 开 live 前还要改库：
@@ -49,8 +57,12 @@ EXEC_ARGS=--live --strategies cex_ma --loop
 ```sql
 UPDATE exec_controls
 SET mode = 'live', max_order_usd = 10, daily_loss_limit_usd = 5
-WHERE strategy = 'cex_ma_paper';
+WHERE strategy = 'crypto_tsmom_daily';
 ```
+
+开 live 前运行 `python -m fathom.exec.live_gate`，确认 `ready` 为 `true`。门槛包括：全期回测验证通过、当前模拟评估满 30 天、至少 5 次完整平仓、成交偏差中位数不超过 0.2%。看板读取同一份 `exec_live_gates` 结果。
+
+实盘使用价格偏差最多 0.5% 的 IOC 限价单。订单状态未知时，系统按 `client_order_id` 查询，确认前该策略不会继续下单。首次实盘对账会记录 Binance 账户余额作为基准，建议使用专用账户。余额、持仓或成交不一致，以及累计亏损达到 15% 时，策略会停机并发送 Telegram 通知。
 
 急停照旧：Telegram `/kill`，或看板 `POST /api/controls`（下一 tick 生效）。
 
@@ -78,7 +90,7 @@ fly secrets set \
   DATABASE_URL="postgresql://postgres.PROJECT:PASSWORD@aws-0-REGION.pooler.supabase.com:6543/postgres" \
   EXEC_LIVE_ENABLED=0 \
   BINANCE_TESTNET=1 \
-  EXEC_ARGS="--mode paper --strategies cex_ma,pred_edge --loop"
+  EXEC_ARGS="--mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge --loop"
 ```
 
 ### 3. 只部署一台 Machine（不要 HA）
@@ -99,7 +111,7 @@ fly secrets set \
   BINANCE_API_KEY="..." \
   BINANCE_API_SECRET="..." \
   BINANCE_TESTNET=1 \
-  EXEC_ARGS="--live --strategies cex_ma --loop"
+  EXEC_ARGS="--live --strategies crypto_tsmom_daily --loop"
 
 fly deploy --ha=false   # 或 fly machines restart -a fathom-exec
 ```
@@ -159,7 +171,7 @@ sudo journalctl -u fathom-exec -f
 sudo mkdir -p /etc/systemd/system/fathom-exec.service.d
 sudo tee /etc/systemd/system/fathom-exec.service.d/live.conf <<'EOF'
 [Service]
-Environment=EXEC_ARGS=--live --strategies cex_ma --loop
+Environment=EXEC_ARGS=--live --strategies crypto_tsmom_daily --loop
 EOF
 # 确认 /opt/fathom/.env 里已有 EXEC_LIVE_ENABLED=1 和 Binance key
 sudo systemctl daemon-reload
@@ -183,7 +195,7 @@ sudo systemctl restart fathom-exec
 docker build -t fathom-exec .
 docker run -d --name fathom-exec --restart unless-stopped \
   --env-file /opt/fathom/.env \
-  -e EXEC_ARGS="--mode paper --strategies cex_ma,pred_edge --loop" \
+  -e EXEC_ARGS="--mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge --loop" \
   fathom-exec
 ```
 
@@ -197,14 +209,14 @@ docker run -d --name fathom-exec --restart unless-stopped \
 4. Telegram `/status` 能列出策略；`/kill` 后 `halted=true`。
 5. Live testnet：币安测试网有成交，reconcile 不误杀停机。
 
-上线 v0.4 前在 Supabase 执行 `supabase/migrations/20261215000000_chain.sql`，并 redeploy Worker + `fly deploy --ha=false`。
+每次部署前在 Supabase 按顺序执行尚未应用的迁移，再部署 Worker 并运行 `fly deploy --ha=false`。Fly secrets 会覆盖 `fly.toml` 中的同名环境变量；如果以前把 `EXEC_ARGS` 或 `OPENCODE_CHAT_MODEL` 设为 secret，需要同步更新。
 
 ## 调度分工
 
-每个策略的运行间隔写在 `config/strategies.toml` 的 `cadence_seconds`。`fathom-exec --loop` 只跑到期的策略，并用 Postgres advisory lock 避免和另一次运行撞车。
+每个策略的运行间隔写在 `config/strategies.toml` 的 `cadence_seconds`。`fathom-exec --loop` 只跑到期的策略，并用 Postgres advisory lock 避免和另一次运行撞车。`crypto_tsmom_daily` 对齐 UTC 日线收盘，重启后不会重复运行当天已完成的任务。
 
-- GitHub Actions 继续跑慢任务：scan、settle，以及小时级的 `cex_ma` / `pred_edge` paper。
-- Fly 常驻进程只留给以后对延迟敏感的策略（新闻、做市）。在那之前，Fly 上的 `--loop` 可以继续跑 paper，锁会让重叠的一次直接跳过。
+- Fly 常驻进程运行模拟交易、CHAIN 扫描，并定期采集历史行情和扫描 Polymarket。
+- GitHub Actions 运行 settle，并可补充运行 scan、history 和 paper 执行。
 
 ## 不在本文范围
 

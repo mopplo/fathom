@@ -65,7 +65,9 @@ describe("returns and deduplication", () => {
     const ev = evidenceRows(rows, { prompt_version: "v0.2.0", model: "free-router" });
     const s = shadowReturns(ev);
     assert.equal(s.n, 2);
-    const a = 1 / (0.5 + 0.01 + 0.51 * 0.001) - 1;
+    const a = 1 / (0.5 + 0.01 + 0.05 * 0.51 * 0.49) - 1;
+    const free = shadowReturns(ev.map((r) => ({ ...r, fee_rate: 0 })));
+    assert.ok(Math.abs((free.mean_return ?? 0) - ((1 / 0.51 - 1) - 1) / 2) < 1e-9);
     const b = -1;
     assert.ok(Math.abs((s.mean_return ?? 0) - (a + b) / 2) < 1e-9);
     assert.ok(Math.abs(s.pnl_usd - 10 * (a + b)) < 1e-9);
@@ -158,18 +160,34 @@ describe("crypto paper evaluation", () => {
     const base = {
       strategy: "crypto_tsmom_daily",
       start,
-      closed: 20,
+      closed: 5,
       equity: 110,
       bankroll: 100,
       benchmark: 0.05,
-      now: start + 14 * 86_400_000,
+      now: start + 30 * 86_400_000,
     };
-    assert.equal(evaluateCryptoPaper(base).ready, true);
-    assert.equal(evaluateCryptoPaper({ ...base, now: start + 13 * 86_400_000 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, closed: 19 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, equity: 99, benchmark: -0.2 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, benchmark: 0.2 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, benchmark: null }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, strategy: "cex_ma_paper" }).ready, false);
+    const gate = {
+      ready: true,
+      collecting: false,
+      days: 30,
+      closed: 5,
+      median_deviation: 0.001,
+      message: "All live checks passed",
+      evaluated_at: new Date(base.now).toISOString(),
+      checks: [],
+    };
+    assert.equal(evaluateCryptoPaper(base).ready, false);
+    assert.equal(evaluateCryptoPaper({ ...base, gate }).ready, true);
+    const blocked = evaluateCryptoPaper({
+      ...base,
+      gate: { ...gate, ready: false, collecting: true, message: "Paper 2/30 days" },
+    });
+    assert.equal(blocked.ready, false);
+    assert.equal(blocked.reason, "Paper 2/30 days");
+    assert.equal(
+      evaluateCryptoPaper({ ...base, gate, now: base.now + 7 * 3600_000 }).ready,
+      false,
+    );
+    assert.equal(evaluateCryptoPaper({ ...base, gate, strategy: "cex_ma_paper" }).ready, false);
   });
 });

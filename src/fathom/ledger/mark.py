@@ -128,6 +128,16 @@ def mark_open_positions(
         if record_equity_snapshot(conn, repos, strategy=strategy, mode=mode, point=point):
             detail["snapshots"] += 1
 
+        if mode == "live":
+            from fathom.exec.safety import check_cumulative_loss
+
+            if check_cumulative_loss(
+                conn, settings, repos, strategy, prices=prices, position_rows=rows
+            ):
+                detail["halted"].append(strategy)
+                detail["marked"] += sum(1 for r in rows if float(r["qty"]) > 0)
+                continue
+
         limit = float(controls.get("daily_loss_limit_usd") or 0)
         if mode != "paper" and limit > 0:
             today_change = None

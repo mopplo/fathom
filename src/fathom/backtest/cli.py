@@ -36,9 +36,7 @@ def _default_interval(name: str) -> str:
     return str((spec.params if spec else {}).get("interval") or "1h")
 
 
-def _build_strategy(
-    name: str, symbols: list[str], interval: str, settings: Settings
-) -> Strategy:
+def _build_strategy(name: str, symbols: list[str], interval: str, settings: Settings) -> Strategy:
     spec = find_spec(name)
     params = spec.params if spec else {}
     if name in {"cex_ma", "cex_ma_paper"}:
@@ -48,9 +46,7 @@ def _build_strategy(
             slow=int(params.get("slow") or settings.paper_ma_slow),
             interval=interval,
         )
-    lookback = int(params.get("lookback") or 20)
-    vol_window = int(params.get("vol_window") or lookback)
-    return CryptoTsmomStrategy(symbols, lookback=lookback, vol_window=vol_window)
+    return CryptoTsmomStrategy.from_params(symbols, params)
 
 
 def _public_rows(settings: Settings, symbol: str, interval: str, start: datetime, end: datetime):
@@ -112,6 +108,11 @@ def main(argv: list[str] | None = None) -> None:
         "--no-save", action="store_true", help="Do not write results to the database"
     )
     parser.add_argument("--output", default=None, help="Write results to a JSON file")
+    parser.add_argument(
+        "--validate",
+        action="store_true",
+        help="Run the predeclared trend validation and attach it to the full-period report",
+    )
     args = parser.parse_args(argv)
     names = [n.strip() for n in args.strategy.split(",") if n.strip()]
     if not names or any(n not in SUPPORTED for n in names):
@@ -144,7 +145,7 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(2)
             step = timedelta(days=1) if interval == "1d" else timedelta(hours=1)
             # Warm-up bars let indicators start ready at the beginning of each period.
-            warm_start = start - step * 60
+            warm_start = start - step * 70
             bars: dict[tuple[str, str], list[Bar]] = {}
             for symbol in symbols:
                 if args.public_data:
@@ -165,6 +166,7 @@ def main(argv: list[str] | None = None) -> None:
                         open_time=row["open_time"],
                         close_time=row["close_time"],
                         close=float(row["close"]),
+                        open=float(row["open"]) if row.get("open") is not None else None,
                     )
                     for row in rows
                 ]
@@ -198,6 +200,29 @@ def main(argv: list[str] | None = None) -> None:
                     slippage_bps=settings.paper_slippage_bps,
                 )
                 report = result.report.as_dict() if result.report else {}
+                if (
+                    args.validate
+                    and segment == "full"
+                    and isinstance(strategy, CryptoTsmomStrategy)
+                ):
+                    from fathom.backtest.trend import validate_trend
+
+                    validation = validate_trend(
+                        lambda syms: _build_strategy("crypto_tsmom_daily", syms, "1d", settings),
+                        {s: bars[(s, interval)] for s in symbols},
+                        start=start,
+                        end=end,
+                        symbols=symbols,
+                        sleeve_usd=sleeve,
+                        fee_rate=settings.paper_fee_rate,
+                        slippage_bps=settings.paper_slippage_bps,
+                    )
+                    report["validation"] = validation
+                    logging.info(
+                        "trend validation passed=%s checks=%s",
+                        validation["passed"],
+                        validation["checks"],
+                    )
                 params = {
                     "symbols": symbols,
                     "interval": interval,

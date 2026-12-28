@@ -58,6 +58,9 @@ export function predVerdict(pred: PredVerdictInput | null | undefined, minSample
 export function sourceLabel(version: string | null | undefined, short = false): string {
   const v = String(version ?? "");
   if (!v || v === "unknown") return short ? "—" : "Untagged";
+  if (v.endsWith("-nonews")) {
+    return v.includes("-blind") ? "LLM blind, no news" : "LLM, no news";
+  }
   if (v.endsWith("-blind")) return short ? "LLM blind" : "LLM, blind to price";
   if (v.startsWith("qv")) return short ? "model" : "Volatility model";
   return short ? "LLM" : "LLM, sees price";

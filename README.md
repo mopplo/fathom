@@ -8,9 +8,9 @@ Runs on a free stack: GitHub Actions (scan/settle) + Supabase + Cloudflare Worke
 ## What it proves
 
 1. Rule filters produce a short Polymarket candidate list (mid-price band 0.15–0.85).
-2. OpenCode Go estimates probability `p` on that shortlist (budget-capped).
+2. A fixed OpenRouter model estimates probability `p` on that shortlist (budget-capped).
 3. After settlement, **AI Brier vs market-price Brier** shows whether there is edge.
-4. **Execution layer (v0.3):** shared RiskGate + ledger (`exec_*`); paper for CRYPTO MA + PRED edge; optional CRYPTO micro-live behind a hard gate.
+4. **Execution layer:** shared RiskGate + ledger (`exec_*`); paper for daily CRYPTO trend, legacy CRYPTO MA exits and PRED research; optional CRYPTO trend micro-live behind a hard gate.
 5. Manual fills can still be journaled; CHAIN lane remains feed/execution-free in v0.3.
 
 ## Architecture
@@ -48,7 +48,7 @@ Job CLIs (need `DATABASE_URL`):
 
 ```bash
 uv run fathom-scan
-uv run fathom-exec --mode paper --strategies cex_ma,pred_edge
+uv run fathom-exec --mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge
 uv run fathom-cex-paper          # alias → cex_ma paper only
 uv run fathom-chain-scan         # DexScreener → chain_pairs / chain_signals
 uv run fathom-settle
@@ -82,15 +82,35 @@ Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TEL
 
 | Mode | Where | Strategies |
 |------|--------|------------|
-| `paper` (default) | GHA `exec_paper.yml` every 15m | `cex_ma`, `pred_edge` |
-| `live` | Local/VPS `fathom-exec --live --strategies cex_ma --loop` | CRYPTO only |
+| `paper` (default) | Fly `fathom-exec --loop` | `crypto_tsmom_daily`, `cex_ma` (exit only), `pred_edge` |
+| `live` | `fathom-exec --live --strategies crypto_tsmom_daily --loop` | `crypto_tsmom_daily` only |
 | `off` / halt | Board `POST /api/controls` or Telegram `/pause` `/kill` | all |
 
 **Halt is reduce-only:** new buys are blocked; strategy sell/flatten signals still run so open positions can exit. Daily loss limit uses realized fill PnL (not cashflow).
 
 **Forecast cooldown:** `FORECAST_COOLDOWN_HOURS` (default 24) skips re-estimating a market that already has a recent forecast.
 
-**Live gate (all required):** `EXEC_LIVE_ENABLED=1`, DB `exec_controls.mode=live`, ≥14 days + ≥20 **closed** paper sells with positive paper PnL.
+**Live gate (all required):** `EXEC_LIVE_ENABLED=1`, DB `exec_controls.mode=live`, a passing full-history trend validation, at least 30 days of paper trading since the current evaluation started, at least 5 full paper closes, and a median execution deviation of at most 0.2%. The runner publishes this result to `exec_live_gates`, and the dashboard displays the same result.
+
+## Strategies
+
+| Strategy | Behavior |
+|----------|----------|
+| `crypto_tsmom_daily` | Equal-weight 20-, 30- and 60-day trend signals for BTC and ETH. Runs once per day after 00:01 UTC and trades only when a component changes direction. Daily volatility target is 1%. Paper orders are capped at $50; live orders at $10. |
+| `cex_ma` | Legacy moving-average strategy; only closes existing positions. |
+| `pred_edge` | Paper-only Polymarket research using prompt v0.3.0 and a fixed model. GDELT news falls back to Google News RSS. Forecasts without news are stored separately. Stops if the first 100 settled markets do not beat the market price. |
+| CHAIN | DexScreener research only; no execution. |
+
+Paper orders fill against the current order book. Quotes older than 30 seconds are rejected. Polymarket taker fees use each market's fee schedule.
+
+Validate the trend strategy:
+
+```bash
+uv run fathom-backtest --strategy crypto_tsmom_daily --from 2017-08-17 --to 2026-12-28 \
+  --public-data --validate --no-save
+```
+
+The saved validation is in [docs/trend-validation-2026-12-28.json](docs/trend-validation-2026-12-28.json).
 
 **Micro-live defaults:** bankroll $100, max order $10 (lower `max_order_usd` in DB before going live), daily loss $5 (auto-halt), max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first.
 
@@ -112,23 +132,23 @@ fly deploy --ha=false
 
 Live CRYPTO checklist:
 
-1. Paper ≥14 days with positive PnL in `exec_*`.
+1. Confirm `python -m fathom.exec.live_gate` reports `ready: true`.
 2. Secrets: `BINANCE_API_KEY` / `SECRET`, `BINANCE_TESTNET=1`, `EXEC_LIVE_ENABLED=1`.
-3. SQL: `UPDATE exec_controls SET mode='live', max_order_usd=10 WHERE strategy='cex_ma_paper';`
-4. `EXEC_ARGS=--live --strategies cex_ma --loop` then redeploy / restart.
+3. SQL: `UPDATE exec_controls SET mode='live', max_order_usd=10 WHERE strategy='crypto_tsmom_daily';`
+4. `EXEC_ARGS=--live --strategies crypto_tsmom_daily --loop` then redeploy / restart.
 5. Telegram `/kill` or board halt; only then flip `BINANCE_TESTNET=0` with tiny bankroll.
 
 Fly Free plan needs a **card** for always-on (~$5/mo credit); without it Machines stop after ~5 minutes.
 
 ## Production checklist
 
-1. Supabase: apply all migrations (init + grants + exec + chain + `20261216000000_exec_fixes` + `20261216010000_scan_fixes`).
+1. Supabase: apply every migration in `supabase/migrations` in filename order before deploying the runner and Worker.
 2. GitHub secrets: `DATABASE_URL` (Session pooler), `OPENCODE_API_KEY` (OpenRouter or OpenCode key), Telegram vars.
    - OpenRouter free models (default in `scan.yml`): repo **Variables**
      `OPENCODE_GO_BASE=https://openrouter.ai/api/v1`,
-     `OPENCODE_CHAT_MODEL=openrouter/free` (or any `:free` model id),
+     `OPENCODE_CHAT_MODEL=nvidia/nemotron-3.5-super-vl:free` (one fixed `:free` model id),
      `LLM_SKIP_TRIAGE=1`.
-3. Enable workflows: `scan.yml`, `exec_paper.yml`, `settle.yml` (`cex_paper.yml` remains as legacy alias).
+3. Enable workflows as needed: `scan.yml`, `history.yml`, `settle.yml`. Fly runs the continuous execution loop; `exec_paper.yml` is a backup.
 4. Deploy Worker; Cloudflare Access on panel; webhook secret on `/telegram/webhook`.
 5. Do **not** put Binance keys in GitHub Actions.
 

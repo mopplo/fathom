@@ -57,6 +57,28 @@ def run_backtest(
 ) -> BacktestResult:
     """Replay one strategy alongside an equal-weight buy-and-hold benchmark."""
     config = sizer or SizerConfig(sleeve_usd=bankroll_usd, bankroll_usd=bankroll_usd)
+    from fathom.exec.strategies.tsmom import CryptoTsmomStrategy
+
+    if isinstance(strategy, CryptoTsmomStrategy):
+        from fathom.backtest.trend import run_trend_backtest
+
+        trend = run_trend_backtest(
+            strategy,
+            {s: data.bars.get((s, interval), []) for s in symbols},
+            start=start,
+            end=end,
+            symbols=symbols,
+            bankroll_usd=bankroll_usd,
+            sleeve_usd=config.sleeve_usd,
+            fee_rate=fee_rate,
+            slippage_bps=slippage_bps,
+        )
+        return BacktestResult(
+            fills=trend.fills,
+            equity=trend.equity,
+            benchmark_equity=trend.benchmark_equity,
+            report=trend.report,
+        )
     fills: list[FillLot] = []
     equity: list[float] = []
     benchmark_equity: list[float] = []
@@ -94,9 +116,7 @@ def run_backtest(
                     vol_target=config.vol_target or float(view.meta.get("vol_target") or 0.0),
                 )
             elif view.kind == "probability":
-                decision = size_probability(
-                    view, config=config, open_exposure_usd=0.0
-                )
+                decision = size_probability(view, config=config, open_exposure_usd=0.0)
                 target = decision.target
                 if target is None:
                     continue
