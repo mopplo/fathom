@@ -288,7 +288,10 @@ export function TodayPage() {
                     <span class="blotter-tags">
                       <span class="muted">{String(o.side)}</span>
                       <span class="num">
-                        {fmtNum(Number(o.limit_price), Number(o.limit_price) >= 100 ? 2 : 3)}
+                        {(() => {
+                          const price = Number(o.fill_price ?? o.limit_price);
+                          return fmtNum(price, price >= 100 ? 2 : 3);
+                        })()}
                       </span>
                     </span>
                   </div>

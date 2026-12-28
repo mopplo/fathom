@@ -70,8 +70,8 @@ export function CryptoEvidence({
             </table>
           )}
           <p class="meta ev-note">
-            Sitting in cash during a falling market is not an edge: promotion needs positive pnl and
-            positive excess.
+            Trend live readiness requires a passing full-period backtest, at least 30 days of paper
+            trading, 5 full closes, and a median execution deviation of at most 0.2%.
           </p>
         </div>
       </div>

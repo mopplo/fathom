@@ -503,7 +503,7 @@ app.get("/api/overview", async (c) => {
   const buyFillsPromise = fetchAllRows(
     db,
     "exec_fills",
-    "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
+    "id,order_id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
   );
   const epochPromise = Promise.resolve(db.from("exec_paper_epochs").select("*"));
   const gatePromise = Promise.resolve(
@@ -1072,7 +1072,22 @@ app.get("/api/overview", async (c) => {
     };
   });
 
-  const recentOrders = collapseRecentOrders(recentOrdersRaw ?? [], marketQuestions).slice(0, 12);
+  const fillsByOrder = new Map<number, { qty: number; cost: number }>();
+  for (const f of buyFills.data) {
+    if (f.order_id == null) continue;
+    const id = Number(f.order_id);
+    const current = fillsByOrder.get(id) ?? { qty: 0, cost: 0 };
+    current.qty += Number(f.qty || 0);
+    current.cost += Number(f.qty || 0) * Number(f.price || 0);
+    fillsByOrder.set(id, current);
+  }
+  const recentOrders = collapseRecentOrders(
+    (recentOrdersRaw ?? []).map((o: Record<string, any>) => {
+      const f = fillsByOrder.get(Number(o.id));
+      return { ...o, fill_price: f && f.qty > 0 ? f.cost / f.qty : null };
+    }),
+    marketQuestions,
+  ).slice(0, 12);
 
   const invested = cumulativeInvested(buyFills.data, strategyList);
   const totalInvested = Object.values(invested).reduce((a, b) => a + b, 0);
