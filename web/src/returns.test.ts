@@ -160,18 +160,34 @@ describe("crypto paper evaluation", () => {
     const base = {
       strategy: "crypto_tsmom_daily",
       start,
-      closed: 20,
+      closed: 5,
       equity: 110,
       bankroll: 100,
       benchmark: 0.05,
-      now: start + 14 * 86_400_000,
+      now: start + 30 * 86_400_000,
     };
-    assert.equal(evaluateCryptoPaper(base).ready, true);
-    assert.equal(evaluateCryptoPaper({ ...base, now: start + 13 * 86_400_000 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, closed: 19 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, equity: 99, benchmark: -0.2 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, benchmark: 0.2 }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, benchmark: null }).ready, false);
-    assert.equal(evaluateCryptoPaper({ ...base, strategy: "cex_ma_paper" }).ready, false);
+    const gate = {
+      ready: true,
+      collecting: false,
+      days: 30,
+      closed: 5,
+      median_deviation: 0.001,
+      message: "All live checks passed",
+      evaluated_at: new Date(base.now).toISOString(),
+      checks: [],
+    };
+    assert.equal(evaluateCryptoPaper(base).ready, false);
+    assert.equal(evaluateCryptoPaper({ ...base, gate }).ready, true);
+    const blocked = evaluateCryptoPaper({
+      ...base,
+      gate: { ...gate, ready: false, collecting: true, message: "Paper 2/30 days" },
+    });
+    assert.equal(blocked.ready, false);
+    assert.equal(blocked.reason, "Paper 2/30 days");
+    assert.equal(
+      evaluateCryptoPaper({ ...base, gate, now: base.now + 7 * 3600_000 }).ready,
+      false,
+    );
+    assert.equal(evaluateCryptoPaper({ ...base, gate, strategy: "cex_ma_paper" }).ready, false);
   });
 });

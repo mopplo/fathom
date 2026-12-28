@@ -12,7 +12,7 @@ from fathom.db import repos
 from fathom.db.connection import connection
 from fathom.exec.adapters.binance_live import BinanceLiveAdapter
 from fathom.exec.engine import ExecutionEngine
-from fathom.exec.live_gate import check_live_gate
+from fathom.exec.live_gate import check_live_gate, publish_live_readiness
 from fathom.exec.paper_reset import ensure_paper_epoch
 from fathom.exec.quotes import QuoteError
 from fathom.exec.reconcile import reconcile_live_crypto
@@ -112,6 +112,26 @@ def run_once(
                                 settings=settings,
                                 db_mode=str(ctrl["mode"]),
                             )
+                            if (
+                                not gate.allow
+                                and control == "crypto_tsmom_daily"
+                                and settings.exec_live_enabled
+                                and str(ctrl["mode"]) == "live"
+                                and any(
+                                    float(p["qty"]) > 0
+                                    for p in repos.list_exec_positions(
+                                        conn, strategy=control, mode="live"
+                                    )
+                                )
+                            ):
+                                # The engine still blocks every new buy individually.
+                                gate = check_live_gate(
+                                    conn,
+                                    strategy=control,
+                                    settings=settings,
+                                    db_mode=str(ctrl["mode"]),
+                                    side="sell",
+                                )
                             if not gate.allow:
                                 logger.error("live gate blocked %s: %s", control, gate.reason)
                                 detail["strategies"][alias] = {"error": f"live_gate:{gate.reason}"}
@@ -177,6 +197,18 @@ def run_once(
                 except Exception:
                     logger.exception("equity mark failed (isolated)")
                     detail["marks"] = {"error": "mark_failed"}
+
+                try:
+                    gate_result = publish_live_readiness(
+                        conn, strategy="crypto_tsmom_daily", settings=settings
+                    )
+                    detail["live_readiness"] = {
+                        "ready": gate_result["ready"],
+                        "reason": gate_result["reason"],
+                    }
+                except Exception:
+                    logger.exception("could not publish live readiness")
+                    conn.rollback()
 
                 repos.finish_job_run(conn, job_id, status="ok", detail=detail)
                 conn.commit()

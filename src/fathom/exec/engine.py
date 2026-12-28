@@ -252,6 +252,7 @@ class ExecutionEngine:
                 strategy=signal.strategy,
                 settings=self.settings,
                 db_mode=controls.mode,
+                side=signal.side,
             )
             if not gate.allow:
                 logger.warning("live gate failed (%s); skipping signal", gate.reason)

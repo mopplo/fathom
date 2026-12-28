@@ -70,6 +70,9 @@ export type PaperEvaluation = {
   return_pct: number | null;
   benchmark_pct: number | null;
   reason: string;
+  median_deviation?: number | null;
+  checks?: Array<{ id: string; ok: boolean; label: string; value: string }>;
+  evaluated_at?: string | null;
 };
 
 export function cryptoPaperStats(fills: Row[], strategy: string) {
@@ -116,46 +119,45 @@ export function evaluateCryptoPaper(input: {
   bankroll: number;
   benchmark: number | null;
   now?: number;
+  gate?: Record<string, any> | null;
+  gateUpdatedAt?: string | null;
 }): PaperEvaluation {
   const now = input.now ?? Date.now();
   const days = input.start == null ? 0 : Math.max(0, Math.floor((now - input.start) / 86_400_000));
   const ret = returnRatio(input.equity - input.bankroll, input.bankroll);
-  const base = {
+  const base: PaperEvaluation = {
+    ready: false,
+    collecting: true,
     days,
     closed: input.closed,
     return_pct: ret == null ? null : ret * 100,
     benchmark_pct: input.benchmark == null ? null : input.benchmark * 100,
+    reason: "Waiting for the runner to evaluate live readiness",
   };
-  const fmt = (v: number) => `${v >= 0 ? "+" : ""}${(v * 100).toFixed(2)}%`;
   if (input.strategy === "cex_ma_paper") {
-    return { ...base, ready: false, collecting: true, reason: "Exit only; closing existing paper positions" };
+    return { ...base, reason: "Exit only; closing existing paper positions" };
   }
-  if (days < 14 || input.closed < 20) {
+  const gate = input.gate;
+  if (!gate) return base;
+  const updated = Date.parse(String(input.gateUpdatedAt ?? gate.evaluated_at ?? ""));
+  const result: PaperEvaluation = {
+    ...base,
+    ready: gate.ready === true,
+    collecting: gate.collecting === true,
+    days: Number(gate.days ?? 0),
+    closed: Number(gate.closed ?? 0),
+    reason: String(gate.message ?? gate.reason ?? "Live readiness unavailable"),
+    median_deviation: gate.median_deviation == null ? null : Number(gate.median_deviation),
+    checks: Array.isArray(gate.checks) ? gate.checks : [],
+    evaluated_at: gate.evaluated_at ?? input.gateUpdatedAt ?? null,
+  };
+  if (!Number.isFinite(updated) || now - updated > 6 * 3600_000) {
     return {
-      ...base,
+      ...result,
       ready: false,
       collecting: true,
-      reason: `Paper: ${days}/14 days, ${input.closed}/20 closed trades`,
+      reason: "Live readiness evaluation is out of date; waiting for the runner",
     };
   }
-  if (ret == null || ret <= 0) {
-    return { ...base, ready: false, collecting: false, reason: "Paper trading is not profitable after costs" };
-  }
-  if (input.benchmark == null) {
-    return { ...base, ready: false, collecting: true, reason: "Paper return is positive; buy-and-hold comparison unavailable" };
-  }
-  if (ret <= input.benchmark) {
-    return {
-      ...base,
-      ready: false,
-      collecting: false,
-      reason: `Paper ${fmt(ret)} did not beat buy and hold ${fmt(input.benchmark)}`,
-    };
-  }
-  return {
-    ...base,
-    ready: true,
-    collecting: false,
-    reason: `Paper ${fmt(ret)} beat buy and hold ${fmt(input.benchmark)}; review before live trading`,
-  };
+  return result;
 }

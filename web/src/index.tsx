@@ -847,7 +847,13 @@ app.get("/api/overview", async (c) => {
     "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
   );
   const cryptoEvaluations = new Map<string, PaperEvaluation>();
-  const epochResult = await db.from("exec_paper_epochs").select("*");
+  const [epochResult, gateResult] = await Promise.all([
+    db.from("exec_paper_epochs").select("*"),
+    db.from("exec_live_gates").select("strategy,result,updated_at"),
+  ]);
+  const gates = new Map<string, Record<string, any>>(
+    (gateResult.data ?? []).map((g: Record<string, any>) => [String(g.strategy), g]),
+  );
   const epochs = new Map<string, Record<string, any>>(
     (epochResult.data ?? []).map((e: Record<string, any>) => [String(e.strategy), e]),
   );
@@ -903,12 +909,9 @@ app.get("/api/overview", async (c) => {
           equity,
           bankroll,
           benchmark,
+          gate: gateResult.error ? null : (gates.get(name)?.result ?? null),
+          gateUpdatedAt: gates.get(name)?.updated_at ?? null,
         });
-        if (buyFills.error) {
-          evaluation.ready = false;
-          evaluation.collecting = true;
-          evaluation.reason = "Paper trade history unavailable";
-        }
         cryptoEvaluations.set(name, evaluation);
       }),
   );
@@ -935,8 +938,6 @@ app.get("/api/overview", async (c) => {
           ? paper.ready
             ? "READY"
             : "PAPER"
-          : samples >= promo.min_samples && ddOk && edgeOk
-          ? "READY"
           : samples > 0
             ? "PAPER"
             : "RESEARCH";

@@ -201,6 +201,9 @@ export type PromotionRow = {
     return_pct: number | null;
     benchmark_pct: number | null;
     reason: string;
+    median_deviation?: number | null;
+    checks?: Array<{ id: string; ok: boolean; label: string; value: string }>;
+    evaluated_at?: string | null;
   } | null;
 };
 
