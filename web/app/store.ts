@@ -9,9 +9,10 @@ import type {
 } from "./api";
 import { liveEdge } from "./lib/edge";
 
-export type Lane = "OVERVIEW" | "PRED" | "CRYPTO" | "CHAIN" | "STRATEGIES";
+export type Tab = "TODAY" | "MARKETS" | "EVIDENCE" | "LEDGER";
+export type MarketLane = "PRED" | "CRYPTO" | "CHAIN";
 export type ConnState = "LIVE" | "RECONNECTING" | "STALE" | "OFF";
-export type DrawerId = "journal" | "calibration" | "llm" | "fill" | "keys" | "exec" | null;
+export type DrawerId = "journal" | "fill" | "keys" | "ops" | null;
 export type TapeFilter = "ALL" | "EXEC";
 
 export type LiveQuote = {
@@ -23,7 +24,13 @@ export type LiveQuote = {
   flashUntil: number;
 };
 
-export const lane = signal<Lane>("OVERVIEW");
+export const tab = signal<Tab>("TODAY");
+export const marketsSub = signal<MarketLane>("PRED");
+
+export function openMarket(sub: MarketLane) {
+  marketsSub.value = sub;
+  tab.value = "MARKETS";
+}
 export const query = signal("");
 export const selectedId = signal<string | null>(null);
 export const selectedChainKey = signal<string | null>(null);
@@ -77,6 +84,43 @@ export const selectedChainPair = computed(() => {
 export function setFillToken(token: string) {
   fillToken.value = token;
   localStorage.setItem("fathom_token", token);
+}
+
+export type FillDraft = {
+  venue: string;
+  market_id: string;
+  side: string;
+  price: string;
+  qty: string;
+  fee_usd: string;
+  decision_id: string;
+  forecast_id: string;
+};
+
+export const fillDraft = signal<FillDraft>({
+  venue: "polymarket",
+  market_id: "",
+  side: "yes",
+  price: "",
+  qty: "",
+  fee_usd: "0",
+  decision_id: "",
+  forecast_id: "",
+});
+
+/** Open the fill drawer, prefilled from the selected PRED market when there is one. */
+export function openFill() {
+  const it = selectedItem.value;
+  if (it) {
+    fillDraft.value = {
+      ...fillDraft.value,
+      market_id: it.market_id,
+      decision_id: it.decision ? String(it.decision.id) : "",
+      forecast_id: it.forecast ? String(it.forecast.id) : "",
+      price: String(displayMid(it) ?? ""),
+    };
+  }
+  drawer.value = "fill";
 }
 
 export function bumpQuote(

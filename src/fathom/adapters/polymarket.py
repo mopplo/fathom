@@ -175,6 +175,75 @@ class PolymarketAdapter:
             return False
         return self.settings.min_price <= yes <= self.settings.max_price
 
+    def current_prices(self, market_ids: list[str]) -> dict[str, MarketSnapshot]:
+        """Fetch current prices directly, including markets that are no longer candidates."""
+        out: dict[str, MarketSnapshot] = {}
+        wanted = list(dict.fromkeys(market_ids))
+
+        def keep(rows: list[dict[str, Any]]) -> None:
+            for row in rows:
+                keys = [str(row.get(k) or "") for k in ("conditionId", "id", "slug")]
+                for mid in wanted:
+                    if mid not in keys or mid in out:
+                        continue
+                    try:
+                        prices = row.get("outcomePrices")
+                        if isinstance(prices, str):
+                            prices = json.loads(prices)
+                        if isinstance(prices, list) and prices:
+                            yes = _as_float(prices[0])
+                        else:
+                            yes = self._yes_price(row)
+                    except (TypeError, ValueError):
+                        yes = None
+                    if yes is None or not 0.0 <= yes <= 1.0:
+                        continue
+                    bid = _as_float(row.get("bestBid"))
+                    ask = _as_float(row.get("bestAsk"))
+                    out[mid] = MarketSnapshot(
+                        venue=self.venue,
+                        market_id=mid,
+                        yes_price=yes,
+                        no_price=1.0 - yes,
+                        mid_price=yes,
+                        spread=max(0.0, ask - bid) if bid is not None and ask is not None else None,
+                        captured_at=datetime.now(UTC),
+                        raw={"source": "position_mark"},
+                    )
+
+        if self._markets_payload is not None:
+            keep(self._markets_payload)
+            return out
+
+        conditions = [m for m in wanted if _is_condition_id(m)]
+        for i in range(0, len(conditions), 20):
+            chunk = conditions[i : i + 20]
+            for closed in ("false", "true"):
+                missing = [m for m in chunk if m not in out]
+                if not missing:
+                    break
+                params = [("condition_ids", m) for m in missing]
+                params += [("closed", closed), ("limit", str(len(missing)))]
+                try:
+                    resp = self._http().get(
+                        f"{self.settings.polymarket_gamma_base}/markets", params=params
+                    )
+                    resp.raise_for_status()
+                    data = resp.json()
+                    rows = data if isinstance(data, list) else data.get("data", [])
+                    keep(rows or [])
+                except Exception:
+                    logger.warning("polymarket mark fetch failed", exc_info=True)
+
+        for mid in wanted:
+            if mid in out or _is_condition_id(mid):
+                continue
+            try:
+                keep([self._fetch_market(mid)])
+            except Exception:
+                logger.warning("polymarket mark fetch failed for %s", mid, exc_info=True)
+        return out
+
     def snapshot(self, market_id: str, *, raw: dict[str, Any] | None = None) -> MarketSnapshot:
         market = raw or self._fetch_market(market_id)
         self._remember(market)

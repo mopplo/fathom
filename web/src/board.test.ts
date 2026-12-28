@@ -3,11 +3,17 @@ import { describe, it } from "node:test";
 import {
   backtestEdgeOk,
   buildDeskAlerts,
+  buildEvidence,
   collapseRecentOrders,
+  divergenceSkill,
+  evidenceRows,
+  reliabilityBuckets,
+  skillSeries,
   computePredCalibration,
   groupCalibrationByVersion,
   enrichOpenPositions,
   laneForVenue,
+  lastActivityByStrategy,
   liveEdge,
   parseClobTokenIds,
   summarizeChainSignals,
@@ -25,6 +31,89 @@ describe("board helpers", () => {
     assert.equal(laneForVenue("polymarket"), "PRED");
     assert.equal(laneForVenue("cex"), "CRYPTO");
     assert.equal(laneForVenue("other"), "CHAIN");
+  });
+
+  it("tracks the newest activity per strategy, using forecasts for forecast-only ones", () => {
+    const out = lastActivityByStrategy(
+      [
+        { strategy: "cex_ma_paper", created_at: "2026-12-20T00:00:00Z" },
+        { strategy: "cex_ma_paper", created_at: "2026-12-22T00:00:00Z" },
+        { strategy: "pred_edge_paper", created_at: "2026-12-21T00:00:00Z" },
+        { strategy: "", created_at: "2026-12-23T00:00:00Z" },
+      ],
+      "2026-12-23T06:00:00Z",
+    );
+    assert.equal(out.get("cex_ma_paper"), "2026-12-22T00:00:00Z");
+    assert.equal(out.get("pred_edge_paper"), "2026-12-21T00:00:00Z");
+    assert.equal(out.get("polymarket_prob"), "2026-12-23T06:00:00Z");
+    assert.equal(out.get("crypto_tsmom_daily"), undefined);
+    assert.equal(lastActivityByStrategy([], null).size, 0);
+  });
+
+  it("keeps only settled yes/no rows from the requested arm, oldest first", () => {
+    const fc = (p: number, m: number, v = "v1", model = "a") => ({ p, m, prompt_version: v, model });
+    const rows = evidenceRows(
+      [
+        { market_id: "b", outcome: "no", brier_ai: 0.04, brier_market: 0.09, created_at: "2026-12-10T00:00:00Z", forecasts: fc(0.2, 0.3) },
+        { market_id: "a", outcome: "yes", brier_ai: 0.16, brier_market: 0.25, created_at: "2026-12-01T00:00:00Z", forecasts: [fc(0.6, 0.5)] },
+        { market_id: "c", outcome: "unknown", brier_ai: 0.1, brier_market: 0.1, created_at: "2026-12-02T00:00:00Z", forecasts: fc(0.5, 0.5) },
+        { market_id: "d", outcome: "yes", brier_ai: 0.1, brier_market: 0.1, created_at: "2026-12-03T00:00:00Z", forecasts: fc(0.5, 0.5, "v2") },
+      ],
+      { prompt_version: "v1", model: "a" },
+    );
+    assert.deepEqual(
+      rows.map((r) => [r.market_id, r.yes, r.p]),
+      [
+        ["a", true, 0.6],
+        ["b", false, 0.2],
+      ],
+    );
+    assert.deepEqual(evidenceRows([], null), []);
+  });
+
+  it("buckets probabilities into ten reliability bins", () => {
+    const b = reliabilityBuckets([0.05, 0.08, 0.55, 1.0], [false, true, true, true]);
+    assert.equal(b.length, 10);
+    assert.equal(b[0].n, 2);
+    assert.ok(Math.abs((b[0].mean_p ?? 0) - 0.065) < 1e-9);
+    assert.equal(b[0].hit_rate, 0.5);
+    assert.equal(b[5].n, 1);
+    assert.equal(b[9].n, 1);
+    assert.equal(b[3].n, 0);
+    assert.equal(b[3].hit_rate, null);
+  });
+
+  it("accumulates skill by settlement week", () => {
+    const row = (created_at: string, ai: number, mkt: number) => ({
+      market_id: created_at, p: 0.5, m: 0.5, yes: true, brier_ai: ai, brier_market: mkt, created_at,
+    });
+    const series = skillSeries(
+      [
+        row("2026-12-01T00:00:00Z", 0.1, 0.2),
+        row("2026-12-02T00:00:00Z", 0.1, 0.2),
+        row("2026-12-09T00:00:00Z", 0.3, 0.2),
+      ],
+      50,
+    );
+    assert.equal(series.length, 2);
+    assert.equal(series[0].week, "2026-11-30");
+    assert.equal(series[0].n, 2);
+    assert.ok(Math.abs(series[0].skill - 0.5) < 1e-9);
+    assert.equal(series[1].week, "2026-12-07");
+    assert.equal(series[1].n, 3);
+    assert.ok(Math.abs(series[1].skill - (1 - 0.5 / 0.6)) < 1e-9);
+  });
+
+  it("scores only forecasts that diverged from the market", () => {
+    const row = (p: number, m: number, ai: number, mkt: number) => ({
+      market_id: `${p}`, p, m, yes: true, brier_ai: ai, brier_market: mkt, created_at: "2026-12-01T00:00:00Z",
+    });
+    const d = divergenceSkill([row(0.7, 0.5, 0.09, 0.25), row(0.52, 0.5, 0.5, 0.1), row(0.4, 0.5, 0.36, 0.25)]);
+    assert.equal(d.n, 2);
+    assert.ok(Math.abs((d.brier_ai ?? 0) - 0.225) < 1e-9);
+    assert.ok(Math.abs((d.skill ?? 0) - (1 - 0.45 / 0.5)) < 1e-9);
+    assert.equal(divergenceSkill([]).n, 0);
+    assert.equal(buildEvidence([]).n, 0);
   });
 
   it("computes live edge", () => {
@@ -98,27 +187,27 @@ describe("board helpers", () => {
   });
 
   it("computes PRED calibration skill and gates negative skill to weight 0", () => {
-    const rows = Array.from({ length: 66 }, (_, i) => ({
+    const rows = Array.from({ length: 100 }, (_, i) => ({
       brier_ai: 0.226,
       brier_market: 0.193,
       category: i < 20 ? "crypto" : "politics",
     }));
     const cal = computePredCalibration(rows);
-    assert.equal(cal.n, 66);
+    assert.equal(cal.n, 100);
     assert.equal(cal.status, "blocked_negative_skill");
     assert.equal(cal.shrinkage_w, 0);
     assert.ok((cal.skill ?? 0) < 0);
     assert.equal(cal.by_category.crypto.shrinkage_w, 0);
 
     const good = computePredCalibration(
-      Array.from({ length: 30 }, () => ({ brier_ai: 0.16, brier_market: 0.2, category: "macro" })),
+      Array.from({ length: 120 }, () => ({ brier_ai: 0.16, brier_market: 0.2, category: "macro", outcome: "yes", forecasts: { p: 0.8, m: 0.5, spread: 0.02 } })),
     );
     assert.equal(good.status, "calibrated");
-    assert.ok(Math.abs(good.shrinkage_w - 0.5) < 1e-6);
+    assert.ok(Math.abs(good.shrinkage_w - 0.8) < 1e-6);
   });
 
   it("blocks a positive but statistically indistinguishable skill and reports the interval", () => {
-    const market = Array.from({ length: 30 }, (_, i) => 0.15 + (i % 10) * 0.01);
+    const market = Array.from({ length: 100 }, (_, i) => 0.15 + (i % 10) * 0.01);
     // AI is better on average by a hair, but pair by pair it is noise.
     const ai = market.map((m, i) => m + (i % 2 ? 0.12 : -0.12) * ((i % 7) / 7) - 0.004);
     const rows = market.map((m, i) => ({ brier_ai: ai[i], brier_market: m }));
@@ -140,17 +229,18 @@ describe("board helpers", () => {
         brier_ai: ai,
         brier_market: 0.2,
         created_at: at,
-        forecasts: { prompt_version: version, model },
+        outcome: "yes",
+        forecasts: { prompt_version: version, model, p: 0.8, m: 0.5, spread: 0.02 },
       }));
     const groups = groupCalibrationByVersion([
-      ...mk(30, 0.25, "v0.1.0", "kimi-k3", "2026-12-20T00:00:00Z"),
+      ...mk(100, 0.25, "v0.1.0", "kimi-k3", "2026-12-20T00:00:00Z"),
       ...mk(30, 0.3, "v0.1.0-blind", "kimi-k3", "2026-12-21T00:00:00Z"),
-      ...mk(12, 0.1, "qv1", "quant_lognormal", "2026-12-22T00:00:00Z"),
+      ...mk(100, 0.1, "qv1", "quant_lognormal", "2026-12-22T00:00:00Z"),
       { brier_ai: 0.1, brier_market: 0.2, forecasts: null },
       { brier_ai: 0.1, brier_market: 0.2, forecasts: [{ prompt_version: "v0.1.0", model: "kimi-k3" }] },
     ]);
     const byKey = Object.fromEntries(groups.map((g) => [`${g.prompt_version}|${g.model}`, g]));
-    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.n, 31);
+    assert.equal(byKey["v0.1.0|kimi-k3"].bucket.n, 101);
     assert.equal(byKey["v0.1.0-blind|kimi-k3"].bucket.n, 30);
     assert.equal(byKey["qv1|quant_lognormal"].bucket.status, "calibrated");
     assert.equal(byKey["v0.1.0|kimi-k3"].bucket.status, "blocked_negative_skill");

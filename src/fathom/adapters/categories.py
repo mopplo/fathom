@@ -61,6 +61,9 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+CATEGORIES = frozenset({"sports", "crypto", "economics", "tech", "politics", "culture", "other"})
+
+
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -68,7 +71,7 @@ def _text(value: Any) -> str:
 def classify_market(row: dict[str, Any]) -> str:
     """Return one of: sports, crypto, economics, tech, politics, culture, other."""
     explicit = _text(row.get("category")).lower()
-    if explicit:
+    if explicit in CATEGORIES and explicit != "other":
         return explicit
 
     events = row.get("events")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 
@@ -60,7 +61,18 @@ def run_once(
                         ctrl = repos.get_exec_controls(conn, control)
                         if ctrl is None:
                             lane = lane_for(control)
-                            repos.upsert_exec_controls(conn, strategy=control, lane=lane)
+                            if control == "crypto_tsmom_daily":
+                                repos.upsert_exec_controls(
+                                    conn,
+                                    strategy=control,
+                                    lane=lane,
+                                    mode="paper",
+                                    max_order_usd=50.0,
+                                    bankroll_usd=100.0,
+                                    symbol_whitelist=",".join(settings.paper_symbol_list),
+                                )
+                            else:
+                                repos.upsert_exec_controls(conn, strategy=control, lane=lane)
                             ctrl = repos.get_exec_controls(conn, control)
                         assert ctrl is not None
                         if maybe_auto_resume_daily_halt(conn, repos, ctrl, now=datetime.now(UTC)):
@@ -160,6 +172,51 @@ def maybe_run_chain_scan(last_chain_at: float) -> float:
     return now
 
 
+class PeriodicRunner:
+    """Run scan and history collection in the background, without delaying execution ticks."""
+
+    def __init__(self) -> None:
+        self._thread: threading.Thread | None = None
+        self._warned_missing_key = False
+        self._recategorized = False
+
+    def _work(self) -> None:
+        from fathom.jobs.periodic import run_history, run_periodic, run_scan
+
+        settings = get_settings()
+        if not self._recategorized:
+            try:
+                from fathom.jobs.recategorize import recategorize
+
+                with connection(settings) as conn:
+                    changed, total = recategorize(conn)
+                    conn.commit()
+                self._recategorized = True
+                logger.info("recategorized %s of %s markets", changed, total)
+            except Exception:
+                logger.exception("category backfill failed (isolated)")
+                self._recategorized = True
+        jobs = [("history", run_history)]
+        if settings.opencode_api_key:
+            jobs.append(("scan", run_scan))
+        elif not self._warned_missing_key:
+            logger.warning(
+                "OPENCODE_API_KEY is not set on this runner; leaving scan to GitHub Actions"
+            )
+            self._warned_missing_key = True
+        for name, fn in jobs:
+            try:
+                run_periodic(name, fn, settings=settings)
+            except Exception:
+                logger.exception("periodic %s failed (isolated)", name)
+
+    def tick(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(target=self._work, name="fathom-periodic", daemon=True)
+        self._thread.start()
+
+
 def main(argv: list[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     parser = argparse.ArgumentParser(prog="fathom-exec")
@@ -195,6 +252,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="Disable chain scan in loop",
     )
+    parser.add_argument(
+        "--no-periodic",
+        action="store_true",
+        help="Disable scheduled scan and history collection in loop",
+    )
     args = parser.parse_args(argv)
     strategies = _parse_strategies(args.strategies)
     settings = get_settings()
@@ -209,6 +271,7 @@ def main(argv: list[str] | None = None) -> None:
         last_run: dict[str, datetime] = {}
         watchdog_state = WatchdogState()
         watchdog_notifier = TelegramNotifier(settings)
+        periodic = None if args.no_periodic or args.mode == "off" else PeriodicRunner()
         while True:
             now = datetime.now(UTC)
             due = due_strategies(strategies, last_run, now)
@@ -222,6 +285,8 @@ def main(argv: list[str] | None = None) -> None:
                 sys.exit(code)
             if with_chain:
                 last_chain = maybe_run_chain_scan(last_chain)
+            if periodic is not None:
+                periodic.tick()
             maybe_run_watchdog(
                 watchdog_state,
                 now_ts=time.time(),

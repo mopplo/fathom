@@ -1,0 +1,194 @@
+[
+  {
+    "strategy": "cex_ma_paper",
+    "strategy_version": "24bbb4e4e6ab",
+    "started_at": "2025-12-28T00:00:00+00:00",
+    "finished_at": "2026-09-09T23:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1h",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "in_sample",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": -11.362801228118343,
+      "sharpe": -0.2749032866330074,
+      "max_drawdown": 0.3456795788510357,
+      "win_rate": 0.34328358208955223,
+      "turnover": 154.93098868282488,
+      "trades": 270,
+      "benchmark_pnl": -14.203808149760818,
+      "excess_pnl": 2.8410069216424745,
+      "benchmark_max_drawdown": 0.47604918562777854,
+      "brier": null,
+      "log_loss": null
+    }
+  },
+  {
+    "strategy": "cex_ma_paper",
+    "strategy_version": "24bbb4e4e6ab",
+    "started_at": "2026-09-10T00:00:00+00:00",
+    "finished_at": "2026-12-28T00:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1h",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "out_of_sample",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": -24.673331532247218,
+      "sharpe": -2.2585868314009634,
+      "max_drawdown": 0.35160111106337116,
+      "win_rate": 0.20634920634920634,
+      "turnover": 74.20919759879843,
+      "trades": 128,
+      "benchmark_pnl": -36.608751401304765,
+      "excess_pnl": 11.935419869057547,
+      "benchmark_max_drawdown": 0.5324226188510561,
+      "brier": null,
+      "log_loss": null
+    }
+  },
+  {
+    "strategy": "cex_ma_paper",
+    "strategy_version": "24bbb4e4e6ab",
+    "started_at": "2025-12-28T00:00:00+00:00",
+    "finished_at": "2026-12-28T00:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1h",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "full",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": -35.44124776945243,
+      "sharpe": -0.9043438380889766,
+      "max_drawdown": 0.47563714656934997,
+      "win_rate": 0.2964824120603015,
+      "turnover": 239.05249067867462,
+      "trades": 400,
+      "benchmark_pnl": -45.24354706050211,
+      "excess_pnl": 9.802299291049678,
+      "benchmark_max_drawdown": 0.5993571040661486,
+      "brier": null,
+      "log_loss": null
+    }
+  },
+  {
+    "strategy": "crypto_tsmom_daily",
+    "strategy_version": "3f22596a3b50",
+    "started_at": "2025-12-28T00:00:00+00:00",
+    "finished_at": "2026-09-09T00:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1d",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "in_sample",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": 9.096987083865713,
+      "sharpe": 0.6353920712619101,
+      "max_drawdown": 0.13089902198354794,
+      "win_rate": 0.84,
+      "turnover": 29.56091084979509,
+      "trades": 295,
+      "benchmark_pnl": -13.313995500413839,
+      "excess_pnl": 22.41098258427955,
+      "benchmark_max_drawdown": 0.46441972351782546,
+      "brier": null,
+      "log_loss": null
+    }
+  },
+  {
+    "strategy": "crypto_tsmom_daily",
+    "strategy_version": "3f22596a3b50",
+    "started_at": "2026-09-10T00:00:00+00:00",
+    "finished_at": "2026-12-28T00:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1d",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "out_of_sample",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": -2.6817037212827017,
+      "sharpe": -0.5048150698340859,
+      "max_drawdown": 0.08572047286179232,
+      "win_rate": 0.8636363636363636,
+      "turnover": 4.864480094208852,
+      "trades": 61,
+      "benchmark_pnl": -36.608751401304765,
+      "excess_pnl": 33.92704768002206,
+      "benchmark_max_drawdown": 0.5119144165394327,
+      "brier": null,
+      "log_loss": null
+    }
+  },
+  {
+    "strategy": "crypto_tsmom_daily",
+    "strategy_version": "3f22596a3b50",
+    "started_at": "2025-12-28T00:00:00+00:00",
+    "finished_at": "2026-12-28T00:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1d",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "full",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": 5.988763489445915,
+      "sharpe": 0.3757472166424548,
+      "max_drawdown": 0.13089902198354794,
+      "win_rate": 0.8448275862068966,
+      "turnover": 34.402487350406226,
+      "trades": 358,
+      "benchmark_pnl": -45.24354706050211,
+      "excess_pnl": 51.232310549948025,
+      "benchmark_max_drawdown": 0.580018517364548,
+      "brier": null,
+      "log_loss": null
+    }
+  }
+]

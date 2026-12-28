@@ -104,4 +104,7 @@ def test_plan_updates_only_changes_rows_that_differ():
         },
         {"venue": "polymarket", "market_id": "c", "category": "x", "raw": None},
     ]
-    assert plan_updates(rows) == [("polymarket", "a", "crypto")]
+    assert plan_updates(rows) == [
+        ("polymarket", "a", "crypto"),
+        ("polymarket", "c", "other"),
+    ]

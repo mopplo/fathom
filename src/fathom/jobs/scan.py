@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,12 +13,19 @@ from fathom.adapters.polymarket import PolymarketAdapter
 from fathom.core.config import Settings, get_settings
 from fathom.db import repos
 from fathom.db.connection import connect, connection
+from fathom.exec.strategies.pred_edge import _load_calibration_rows
 from fathom.notify.telegram import TelegramNotifier
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.budget import BudgetBreaker
+from fathom.research.calibration import build_calibration_profile, shrink_probability
 from fathom.research.client import OpenCodeGoClient
 from fathom.research.price_markets import PriceContext, build_price_context
-from fathom.research.prompts import variant_for_market
+from fathom.research.prompts import (
+    BLIND_PROMPT_VERSION,
+    PROMPT_VERSION,
+    variant_for_market,
+    with_market_context,
+)
 from fathom.scan.filters import FilterConfig, classify_polymarket_candidate
 from fathom.strategy.registry import version_for
 from fathom.strategy.view import View
@@ -88,6 +96,11 @@ def run(
         "reject_spread": 0,
         "reject_hours": 0,
         "reject_category": 0,
+        "skipped_unknown_outcome": 0,
+        "blind_forecasts": 0,
+        "news_ok": 0,
+        "news_empty": 0,
+        "news_error": 0,
     }
 
     try:
@@ -110,6 +123,7 @@ def run(
                     detail["tradable_listed"] = len(markets)
                     detail["listed"] = len(markets)
                     estimates_done = 0
+                    calibration_profile = None
 
                     for market in markets:
                         try:
@@ -137,18 +151,36 @@ def run(
                                     and estimates_done >= settings.llm_max_estimates_per_run
                                 ):
                                     continue
-                                if repos.has_recent_forecast(
-                                    conn,
-                                    candidate.venue,
-                                    candidate.market_id,
-                                    settings.forecast_cooldown_hours,
-                                ):
+                                if quant is not None:
+                                    recent = repos.has_recent_forecast(
+                                        conn,
+                                        candidate.venue,
+                                        candidate.market_id,
+                                        settings.forecast_cooldown_hours,
+                                    )
+                                else:
+                                    recent = repos.has_recent_forecast(
+                                        conn,
+                                        candidate.venue,
+                                        candidate.market_id,
+                                        settings.forecast_cooldown_hours,
+                                        prompt_versions=[PROMPT_VERSION, BLIND_PROMPT_VERSION],
+                                    )
+                                if recent:
                                     detail["skipped_recent"] += 1
                                     continue
 
                                 if quant is not None:
                                     result = quant
                                 else:
+                                    candidate = with_market_context(candidate, market)
+                                    if not candidate.yes_outcome:
+                                        detail["skipped_unknown_outcome"] += 1
+                                        logger.info(
+                                            "skip forecast for %s: cannot determine YES outcome",
+                                            candidate.market_id,
+                                        )
+                                        continue
                                     if not budget.allow(0.05):
                                         detail["skipped_budget"] += 1
                                         continue
@@ -171,6 +203,9 @@ def run(
                                     )
                                     result = research.estimate(candidate, variant=variant)
                                     budget.record(result.cost_usd)
+                                    news_status = getattr(result, "news_status", None)
+                                    if news_status in {"ok", "empty", "error"}:
+                                        detail[f"news_{news_status}"] += 1
                                 if result.estimate is None:
                                     logger.warning(
                                         "estimate failed for %s: %s",
@@ -205,12 +240,28 @@ def run(
                                     detail["quant_forecasts"] += 1
                                     continue
                                 estimates_done += 1
+                                if result.prompt_version.endswith("-blind"):
+                                    # Control arm is stored for research only.
+                                    detail["blind_forecasts"] += 1
+                                    continue
 
                                 open_exp = repos.get_open_exposure_usd(conn)
+                                if calibration_profile is None:
+                                    with conn.transaction():
+                                        calibration_profile = build_calibration_profile(
+                                            _load_calibration_rows(
+                                                conn,
+                                                PROMPT_VERSION,
+                                                settings.pred_calibration_model or None,
+                                            )
+                                        )
+                                weight = calibration_profile.weight_for(candidate.category)
                                 view = View(
                                     instrument=f"{candidate.venue}:{candidate.market_id}",
                                     kind="probability",
-                                    value=result.estimate.p,
+                                    value=shrink_probability(
+                                        result.estimate.p, candidate.yes_price, weight
+                                    ),
                                     confidence=result.estimate.confidence,
                                     event_key=candidate.market_id,
                                     meta={
@@ -227,6 +278,17 @@ def run(
                                     config=SizerConfig.from_settings(settings),
                                     open_exposure_usd=open_exp,
                                 )
+                                if weight <= 0.0:
+                                    risk = replace(
+                                        risk,
+                                        allow=False,
+                                        size_usd=0.0,
+                                        qty=0.0,
+                                        target=None,
+                                        reason=f"calibration_{calibration_profile.overall.status}"
+                                        if calibration_profile.overall.status != "calibrated"
+                                        else "calibration_category_blocked",
+                                    )
                                 decision_id = repos.insert_decision(
                                     conn,
                                     forecast_id=forecast_id,
@@ -295,7 +357,19 @@ def run(
 
 
 def main() -> None:
-    sys.exit(run())
+    import argparse
+
+    from fathom.jobs.periodic import run_periodic
+
+    parser = argparse.ArgumentParser(prog="fathom-scan")
+    parser.add_argument(
+        "--if-due",
+        action="store_true",
+        help="Skip if a scan succeeded within the last two hours",
+    )
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    sys.exit(run_periodic("scan", run, force=not args.if_due))
 
 
 if __name__ == "__main__":

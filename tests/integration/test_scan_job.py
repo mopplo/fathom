@@ -9,6 +9,7 @@ from fathom.core.models import ForecastEstimate
 from fathom.db import repos
 from fathom.db.connection import connect
 from fathom.jobs import scan as scan_job
+from fathom.research.calibration import CalibrationProfile, CalibrationSummary
 from fathom.research.client import ResearchResult
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "polymarket_markets.json"
@@ -35,7 +36,7 @@ class FakeResearch:
             ),
             triaged_in=True,
             model="fake",
-            prompt_version="v0",
+            prompt_version="v0.2.0-blind" if variant == "blind" else "v0.2.0",
             tokens_in=1,
             tokens_out=1,
             cost_usd=0.01,
@@ -65,12 +66,21 @@ def _scan_settings(base: Settings) -> Settings:
 
 
 def test_scan_survives_notify_failure_and_records_usage(test_settings, monkeypatch):
+    proven = CalibrationProfile(
+        overall=CalibrationSummary(
+            n=100, mean_brier_ai=0.1, mean_brier_market=0.2, skill=0.5,
+            weight=1.0, status="calibrated",
+        ),
+        by_category={},
+    )
+    monkeypatch.setattr(scan_job, "build_calibration_profile", lambda rows: proven)
     monkeypatch.setenv("OPENCODE_API_KEY", "")
     get_settings.cache_clear()
     settings = _scan_settings(test_settings)
     payload = json.loads(FIXTURES.read_text())
     adapter = PolymarketAdapter(settings, markets_payload=payload)
     research = FakeResearch()
+    settings = settings.model_copy(update={"pred_ab_enabled": False})
     code = scan_job.run(
         adapter=adapter,
         research=research,
@@ -126,3 +136,21 @@ def test_scan_cooldown_skips_repeat_forecast(test_settings, monkeypatch):
         ).fetchone()
         assert n2 == n1
         assert job["detail"].get("skipped_recent", 0) > 0, job["detail"]
+
+
+def test_scan_blind_forecasts_are_research_only(test_settings, monkeypatch):
+    monkeypatch.setenv("OPENCODE_API_KEY", "")
+    get_settings.cache_clear()
+    settings = _scan_settings(test_settings)
+    monkeypatch.setattr(scan_job, "variant_for_market", lambda mid: "blind")
+    settings = settings.model_copy(update={"pred_ab_enabled": True})
+    payload = json.loads(FIXTURES.read_text())
+    adapter = PolymarketAdapter(settings, markets_payload=payload)
+    assert scan_job.run(
+        adapter=adapter, research=FakeResearch(), notifier=FakeNotifier(), settings=settings
+    ) == 0
+    with connect(settings) as conn:
+        forecasts = conn.execute("SELECT prompt_version FROM forecasts").fetchall()
+        decisions = conn.execute("SELECT COUNT(*)::int AS n FROM decisions").fetchone()["n"]
+        assert any(f["prompt_version"] == "v0.2.0-blind" for f in forecasts)
+        assert decisions == 0

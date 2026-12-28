@@ -9,12 +9,14 @@ import httpx
 from fathom.core.config import Settings, get_settings
 from fathom.core.models import Candidate, ForecastEstimate
 from fathom.research.estimate import parse_estimate_json
+from fathom.research.news import GdeltNews, NewsResult
 from fathom.research.prompts import (
     ESTIMATE_SYSTEM,
     ESTIMATE_SYSTEM_BLIND,
     ESTIMATE_USER_TEMPLATE,
     ESTIMATE_USER_TEMPLATE_BLIND,
     prompt_version_for,
+    render_context,
 )
 
 
@@ -29,6 +31,8 @@ class ResearchResult:
     cost_usd: float
     raw_text: str | None = None
     error: str | None = None
+    news_status: str | None = None
+    news_count: int = 0
 
 
 def chat_completions_url(base: str) -> str:
@@ -56,7 +60,9 @@ class OpenCodeGoClient:
         client: httpx.Client | None = None,
         *,
         session_id: str | None = None,
+        news: GdeltNews | None = None,
     ) -> None:
+        self._news = news
         self.settings = settings or get_settings()
         self._client = client
         self._owns_client = client is None
@@ -68,6 +74,8 @@ class OpenCodeGoClient:
         return self._client
 
     def close(self) -> None:
+        if self._news is not None:
+            self._news.close()
         if self._owns_client and self._client is not None:
             self._client.close()
             self._client = None
@@ -152,9 +160,28 @@ class OpenCodeGoClient:
                 cost_usd=0.0,
                 error="missing_opencode_api_key",
             )
+        if not candidate.yes_outcome:
+            return ResearchResult(
+                estimate=None,
+                triaged_in=True,
+                model=self.settings.opencode_chat_model,
+                prompt_version=prompt_version,
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=0.0,
+                error="unknown_yes_outcome",
+            )
+        if self._news is None:
+            self._news = GdeltNews()
+        try:
+            news = self._news.fetch(candidate.question)
+        except Exception:
+            news = NewsResult(status="error")
+        context = render_context(candidate, news.headlines, news.status)
         if variant == "blind":
             system = ESTIMATE_SYSTEM_BLIND
             user = ESTIMATE_USER_TEMPLATE_BLIND.format(
+                context=context,
                 question=candidate.question,
                 hours_to_end=candidate.hours_to_end,
                 category=candidate.category,
@@ -162,6 +189,7 @@ class OpenCodeGoClient:
         else:
             system = ESTIMATE_SYSTEM
             user = ESTIMATE_USER_TEMPLATE.format(
+                context=context,
                 question=candidate.question,
                 venue=candidate.venue,
                 market_id=candidate.market_id,
@@ -206,11 +234,13 @@ class OpenCodeGoClient:
         return ResearchResult(
             estimate=estimate,
             triaged_in=True,
-            model=self.settings.opencode_chat_model,
+            model=str(data.get("model") or "").strip() or self.settings.opencode_chat_model,
             prompt_version=prompt_version,
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             cost_usd=cost,
             raw_text=text,
             error=None if estimate else "invalid_estimate_json",
+            news_status=news.status,
+            news_count=len(news.headlines),
         )

@@ -13,6 +13,7 @@ from fathom.db.connection import connection
 logger = logging.getLogger("fathom.chain_scan")
 
 SIGNAL_COOLDOWN_MINUTES = 60
+PENDING_PAIR_REFRESH_LIMIT = 100
 
 
 def collect_token_addresses(adapter: DexScreenerAdapter) -> list[str]:
@@ -108,19 +109,20 @@ def run_chain_scan(
                 detail["signals"] += 1
 
         # Refresh prices of older signaled pairs that dropped off boosts before backfilling returns
-        pending = repos.list_chain_pairs_needing_eval(conn, limit=20)
+        pending = repos.list_chain_pairs_needing_eval(conn, limit=PENDING_PAIR_REFRESH_LIMIT)
         by_chain: dict[str, list[str]] = {}
         for cid, paddr in pending:
             if (cid, paddr) not in seen_pairs:
                 by_chain.setdefault(cid, []).append(paddr)
         for cid, addrs in by_chain.items():
-            try:
-                for raw in ad.pairs_by_addresses(cid, addrs):
-                    n = DexScreenerAdapter.normalize_pair(raw)
-                    if n:
-                        repos.upsert_chain_pair(conn, n)
-            except Exception:
-                logger.warning("eval pair refresh failed on %s", cid, exc_info=True)
+            for i in range(0, len(addrs), 30):
+                try:
+                    for raw in ad.pairs_by_addresses(cid, addrs[i : i + 30]):
+                        n = DexScreenerAdapter.normalize_pair(raw)
+                        if n:
+                            repos.upsert_chain_pair(conn, n)
+                except Exception:
+                    logger.warning("eval pair refresh failed on %s", cid, exc_info=True)
 
         detail["backfilled"] = repos.backfill_chain_signal_returns(conn)
         return detail

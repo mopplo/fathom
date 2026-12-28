@@ -11,6 +11,7 @@ from fathom.exec.types import Signal
 from fathom.strategy.clock import SystemClock
 from fathom.strategy.context import EmptyFeatures, StrategyContext
 from fathom.strategy.marketdata import LiveMarketData
+from fathom.strategy.registry import find_spec, version_for
 from fathom.strategy.view import View
 
 
@@ -89,7 +90,14 @@ def collect_tsmom_signals(
     owns = adapter is None
     ad = adapter or CexSpotAdapter(settings)
     try:
-        strategy = CryptoTsmomStrategy(list(settings.paper_symbol_list))
+        spec = find_spec("crypto_tsmom_daily")
+        params = spec.params if spec else {}
+        lookback = int(params.get("lookback") or 20)
+        strategy = CryptoTsmomStrategy(
+            list(settings.paper_symbol_list),
+            lookback=lookback,
+            vol_window=int(params.get("vol_window") or lookback),
+        )
         ctx = StrategyContext(
             now=SystemClock().now(),
             data=LiveMarketData(cex=ad),
@@ -97,7 +105,16 @@ def collect_tsmom_signals(
             features=EmptyFeatures(),
         )
         views = strategy.on_tick(ctx)
-        return _views_to_signals(views, positions or {}, sleeve_usd=settings.paper_notional_usd)
+        for view in views:
+            view.meta["strategy_version"] = version_for(strategy.name)
+        sleeve = spec.sleeve_usd if spec and spec.sleeve_usd > 0 else settings.paper_notional_usd
+        return _views_to_signals(
+            views,
+            positions or {},
+            sleeve_usd=sleeve,
+            strategy=strategy.name,
+            key_prefix=strategy.name,
+        )
     finally:
         if owns:
             ad.close()
