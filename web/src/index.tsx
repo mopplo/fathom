@@ -1,4 +1,11 @@
 import { Hono } from "hono";
+import {
+  clearOverviewCache,
+  overviewCacheKey,
+  overviewResponse,
+  readOverviewCache,
+  writeOverviewCache,
+} from "./overviewCache";
 import type { Env } from "./env";
 import { supabase } from "./db";
 import { loadPredMarks, revaluePredPortfolio } from "./marks";
@@ -39,6 +46,32 @@ import {
 } from "./telegram";
 
 const app = new Hono<{ Bindings: Env }>();
+
+app.use("/api/overview", async (c, next) => {
+  if (c.req.method !== "GET") return next();
+  const key = overviewCacheKey(c.req.url);
+  const cached = await readOverviewCache(key);
+  if (cached) return overviewResponse(cached, true);
+  await next();
+  if (c.res.status === 200) {
+    const body = await c.res.clone().text();
+    const write = writeOverviewCache(key, body);
+    try {
+      c.executionCtx.waitUntil(write);
+    } catch {
+      await write;
+    }
+    c.res.headers.set("X-Fathom-Cache", "MISS");
+    c.res.headers.set("Cache-Control", "no-store");
+  }
+});
+
+app.use("*", async (c, next) => {
+  await next();
+  if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.res.status < 400) {
+    await clearOverviewCache(overviewCacheKey(c.req.url));
+  }
+});
 
 function requireFillToken(c: { req: { header: (n: string) => string | undefined }; env: Env }, bodyToken?: string) {
   const header = c.req.header("x-fathom-token") || bodyToken || "";
@@ -351,17 +384,44 @@ async function fetchChainReturns(
   sinceIso: string,
 ): Promise<Record<string, unknown>[]> {
   const pageSize = 1000;
-  const rows: Record<string, unknown>[] = [];
-  for (let from = 0; from < 20_000; from += pageSize) {
-    const { data, error } = await db
-      .from("chain_signals")
-      .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h")
+  const maxRows = 20_000;
+  const page = async (from: number, withCount = false) => {
+    const query = withCount
+      ? db
+          .from("chain_signals")
+          .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h", {
+            count: "exact",
+          })
+      : db
+          .from("chain_signals")
+          .select("id,kind,chain_id,pair_address,created_at,ret_1h,ret_4h,ret_24h");
+    return await query
       .gte("created_at", sinceIso)
       .order("id", { ascending: false })
       .range(from, from + pageSize - 1);
-    if (error || !data) break;
-    rows.push(...data);
-    if (data.length < pageSize) break;
+  };
+  const first = await page(0, true);
+  if (first.error || !first.data) return [];
+  const rows: Record<string, unknown>[] = [...first.data];
+  if (first.data.length < pageSize) return rows;
+
+  if (first.count != null) {
+    const offsets: number[] = [];
+    for (let from = pageSize; from < Math.min(first.count, maxRows); from += pageSize) {
+      offsets.push(from);
+    }
+    const pages = await Promise.all(offsets.map((from) => page(from)));
+    for (const result of pages) {
+      if (result.error || !result.data) break;
+      rows.push(...result.data);
+    }
+    return rows;
+  }
+  for (let from = pageSize; from < maxRows; from += pageSize) {
+    const result = await page(from);
+    if (result.error || !result.data) break;
+    rows.push(...result.data);
+    if (result.data.length < pageSize) break;
   }
   return rows;
 }
@@ -438,6 +498,21 @@ app.get("/api/overview", async (c) => {
   todayStart.setUTCHours(0, 0, 0, 0);
   const dayIso = todayStart.toISOString();
   const sevenDaysIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+
+  // Start independent ledger queries alongside the first batch.
+  const buyFillsPromise = fetchAllRows(
+    db,
+    "exec_fills",
+    "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
+  );
+  const epochPromise = Promise.resolve(db.from("exec_paper_epochs").select("*"));
+  const gatePromise = Promise.resolve(
+    db.from("exec_live_gates").select("strategy,result,updated_at"),
+  );
+  // Avoid unhandled rejections if an earlier query fails; each promise is awaited below.
+  for (const pending of [buyFillsPromise, epochPromise, gatePromise]) {
+    pending.catch(() => undefined);
+  }
 
   const [
     lastScan,
@@ -580,9 +655,78 @@ app.get("/api/overview", async (c) => {
     }
   }
 
+  // These queries depend only on the first batch, so run them concurrently.
+  const earlyOpen = (positions ?? []).filter((p) => Number(p.qty ?? 0) > 0);
+  const earlyPredIds = [
+    ...new Set(
+      earlyOpen.filter((p) => String(p.lane) === "PRED").map((p) => String(p.symbol_or_market)),
+    ),
+  ];
+  const earlyCryptoSymbols = [
+    ...new Set(
+      earlyOpen
+        .filter((p) => String(p.lane) === "CRYPTO")
+        .map((p) => String(p.symbol_or_market)),
+    ),
+  ];
+  const earlySettledIds = [
+    ...new Set((outcomes ?? []).map((r) => String(r.market_id ?? "")).filter(Boolean)),
+  ];
+  const categoriesPromise = fetchMarketCategories(db, earlySettledIds);
+  const predMarksPromise = loadPredMarks(db, positions ?? []);
+  const cryptoMarksPromise = fetchBinancePrices(earlyCryptoSymbols);
+  const openPredCandsPromise = earlyPredIds.length
+    ? Promise.resolve(
+        db
+          .from("candidates")
+          .select("market_id,question,yes_price,created_at")
+          .in("market_id", earlyPredIds)
+          .order("created_at", { ascending: false })
+          .limit(200),
+      )
+    : Promise.resolve({ data: [] as Record<string, unknown>[] });
+  const positionOrdersPromise = Promise.all(
+    earlyOpen.map(async (p) => {
+      const { data } = await db
+        .from("exec_orders")
+        .select("id,strategy,symbol_or_market,mode,side,status,reject_reason,created_at")
+        .eq("strategy", p.strategy)
+        .eq("symbol_or_market", p.symbol_or_market)
+        .eq("mode", p.mode)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      return (data ?? []) as Array<Record<string, unknown>>;
+    }),
+  );
+  const firstEquityPromise = new Map<string, PromiseLike<any>>(
+    (controls ?? [])
+      .filter((ctrl) => String(ctrl.lane || "CRYPTO") === "CRYPTO")
+      .map((ctrl) => [
+        String(ctrl.strategy),
+        Promise.resolve(
+          db
+            .from("equity_snapshots")
+            .select("ts")
+            .eq("strategy", String(ctrl.strategy))
+            .eq("mode", "paper")
+            .order("ts", { ascending: true })
+            .limit(1),
+        ),
+      ]),
+  );
+  for (const pending of [
+    categoriesPromise,
+    predMarksPromise,
+    cryptoMarksPromise,
+    openPredCandsPromise,
+    positionOrdersPromise,
+    ...firstEquityPromise.values(),
+  ]) {
+    Promise.resolve(pending).catch(() => undefined);
+  }
+
   // Categories come from `markets` for every settled market, not just the first 600 listed.
-  const settledIds = [...new Set((outcomes ?? []).map((r) => String(r.market_id ?? "")).filter(Boolean))];
-  const settledCategory = await fetchMarketCategories(db, settledIds);
+  const settledCategory = await categoriesPromise;
   const calibrationGroups = groupCalibrationByVersion(outcomes ?? []);
   // Same selection as the Python gate: the active prompt version, newest model.
   const activeGroup = calibrationGroups.find((g) => g.prompt_version === ACTIVE_PRED_PROMPT_VERSION);
@@ -669,7 +813,7 @@ app.get("/api/overview", async (c) => {
     positions: positions ?? [],
     dayIso,
   });
-  const predMarks = await loadPredMarks(db, positions ?? []);
+  const predMarks = await predMarksPromise;
   revaluePredPortfolio(summaryByStrategy, positions ?? [], predMarks);
   const strategyList = Object.values(summaryByStrategy);
   const totalPortfolio = strategyList.reduce(
@@ -711,15 +855,8 @@ app.get("/api/overview", async (c) => {
     ),
   ];
   const [cryptoMarks, openPredCands] = await Promise.all([
-    fetchBinancePrices(openCryptoSymbols),
-    openPredIds.length
-      ? db
-          .from("candidates")
-          .select("market_id,question,yes_price,created_at")
-          .in("market_id", openPredIds)
-          .order("created_at", { ascending: false })
-          .limit(200)
-      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    cryptoMarksPromise,
+    openPredCandsPromise,
   ]);
   const seenOpenPred = new Set<string>();
   for (const cand of openPredCands.data ?? []) {
@@ -820,19 +957,7 @@ app.get("/api/overview", async (c) => {
     },
   };
 
-  const positionOrders = await Promise.all(
-    openPositions.map(async (p) => {
-      const { data } = await db
-        .from("exec_orders")
-        .select("id,strategy,symbol_or_market,mode,side,status,reject_reason,created_at")
-        .eq("strategy", p.strategy)
-        .eq("symbol_or_market", p.symbol_or_market)
-        .eq("mode", p.mode)
-        .order("created_at", { ascending: false })
-        .limit(1);
-      return (data ?? []) as Array<Record<string, unknown>>;
-    }),
-  );
+  const positionOrders = await positionOrdersPromise;
   const alerts = buildDeskAlerts({
     controls: controls ?? [],
     openPositions,
@@ -841,16 +966,12 @@ app.get("/api/overview", async (c) => {
     orders: positionOrders.flat(),
   });
 
-  const buyFills = await fetchAllRows(
-    db,
-    "exec_fills",
-    "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
-  );
-  const cryptoEvaluations = new Map<string, PaperEvaluation>();
-  const [epochResult, gateResult] = await Promise.all([
-    db.from("exec_paper_epochs").select("*"),
-    db.from("exec_live_gates").select("strategy,result,updated_at"),
+  const [buyFills, epochResult, gateResult] = await Promise.all([
+    buyFillsPromise,
+    epochPromise,
+    gatePromise,
   ]);
+  const cryptoEvaluations = new Map<string, PaperEvaluation>();
   const gates = new Map<string, Record<string, any>>(
     (gateResult.data ?? []).map((g: Record<string, any>) => [String(g.strategy), g]),
   );
@@ -871,13 +992,7 @@ app.get("/api/overview", async (c) => {
               )
             : buyFills.data;
         const stats = cryptoPaperStats(evaluationFills, name);
-        const firstEquity = await db
-          .from("equity_snapshots")
-          .select("ts")
-          .eq("strategy", name)
-          .eq("mode", "paper")
-          .order("ts", { ascending: true })
-          .limit(1);
+        const firstEquity = await firstEquityPromise.get(name);
         const equityTime = Date.parse(String(firstEquity.data?.[0]?.ts ?? ""));
         const times = [stats.first, Number.isFinite(equityTime) ? equityTime : null].filter(
           (t): t is number => t != null,

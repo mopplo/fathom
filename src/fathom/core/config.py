@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -114,6 +114,13 @@ class Settings(BaseSettings):
     chain_volume_spike_ratio: float = Field(default=3.0, alias="CHAIN_VOLUME_SPIKE_RATIO")
     chain_price_move_m5_pct: float = Field(default=8.0, alias="CHAIN_PRICE_MOVE_M5_PCT")
     chain_max_pairs: int = Field(default=80, alias="CHAIN_MAX_PAIRS")
+
+    @model_validator(mode="after")
+    def _register_log_secrets(self) -> "Settings":
+        from fathom.core.redact import register_secret
+
+        register_secret(self.telegram_bot_token)
+        return self
 
     @property
     def blacklist_categories(self) -> set[str]:

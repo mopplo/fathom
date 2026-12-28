@@ -8,8 +8,8 @@ Type=simple
 User=fathom
 WorkingDirectory=/opt/fathom
 EnvironmentFile=/opt/fathom/.env
-# Override in drop-in or .env: EXEC_ARGS=--live --strategies cex_ma --loop
-Environment=EXEC_ARGS=--mode paper --strategies cex_ma,pred_edge --loop
+# Override in drop-in or .env: EXEC_ARGS=--live --strategies crypto_tsmom_daily --loop
+Environment=EXEC_ARGS=--mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge --loop
 ExecStart=/opt/fathom/.venv/bin/fathom-exec $EXEC_ARGS
 Restart=always
 RestartSec=15

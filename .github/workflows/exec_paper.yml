@@ -22,4 +22,4 @@ jobs:
           BANKROLL_USD: ${{ vars.BANKROLL_USD || '500' }}
         run: |
           uv sync
-          uv run fathom-exec --mode paper --strategies cex_ma,pred_edge
+          uv run fathom-exec --mode paper --strategies cex_ma,crypto_tsmom_daily,pred_edge
