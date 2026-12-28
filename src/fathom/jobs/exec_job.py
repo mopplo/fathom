@@ -14,7 +14,9 @@ from fathom.exec.adapters.binance_live import BinanceLiveAdapter
 from fathom.exec.engine import ExecutionEngine
 from fathom.exec.live_gate import check_live_gate
 from fathom.exec.paper_reset import ensure_paper_epoch
+from fathom.exec.quotes import QuoteError
 from fathom.exec.reconcile import reconcile_live_crypto
+from fathom.exec.safety import check_cumulative_loss
 from fathom.exec.strategies import strategy_control_name
 from fathom.jobs.chain_scan import run_chain_scan
 from fathom.jobs.watchdog import WatchdogState, maybe_run_watchdog
@@ -83,6 +85,27 @@ def run_once(
                             ctrl = repos.get_exec_controls(conn, control) or ctrl
 
                         if live:
+                            if live_adapter is not None and ctrl.get("lane") == "CRYPTO":
+                                rec = reconcile_live_crypto(
+                                    conn, strategy=control, adapter=live_adapter
+                                )
+                                if not rec.ok:
+                                    detail["strategies"][alias] = {
+                                        "error": f"reconcile:{rec.reason}",
+                                        "retry": rec.reason == "unresolved_live_order",
+                                    }
+                                    continue
+                                try:
+                                    check_cumulative_loss(
+                                        conn, settings, repos, control, quotes=engine.quotes
+                                    )
+                                except QuoteError as exc:
+                                    detail["strategies"][alias] = {
+                                        "error": f"live_mark:{exc.reason}",
+                                        "retry": True,
+                                    }
+                                    continue
+                                ctrl = repos.get_exec_controls(conn, control) or ctrl
                             gate = check_live_gate(
                                 conn,
                                 strategy=control,
@@ -93,15 +116,6 @@ def run_once(
                                 logger.error("live gate blocked %s: %s", control, gate.reason)
                                 detail["strategies"][alias] = {"error": f"live_gate:{gate.reason}"}
                                 continue
-                            if live_adapter is not None:
-                                rec = reconcile_live_crypto(
-                                    conn, strategy=control, adapter=live_adapter
-                                )
-                                if not rec.ok:
-                                    detail["strategies"][alias] = {
-                                        "error": f"reconcile:{rec.reason}"
-                                    }
-                                    continue
                             if ctrl["halted"]:
                                 if live_adapter is not None:
                                     live_adapter.cancel_all()
@@ -137,6 +151,19 @@ def run_once(
                             alias,
                             force_mode=force_mode,  # type: ignore[arg-type]
                         )
+                        if (
+                            live
+                            and live_adapter is not None
+                            and ctrl.get("lane") == "CRYPTO"
+                            and (result.get("fills") or result.get("signals"))
+                        ):
+                            rec = reconcile_live_crypto(
+                                conn, strategy=control, adapter=live_adapter
+                            )
+                            if not rec.ok:
+                                result = {**result, "reconcile_error": rec.reason}
+                                if rec.reason == "unresolved_live_order":
+                                    result["retry"] = True
                         if daily:
                             finish_daily(conn, control, daily_mode, daily_now, result)
                         if live and ctrl["halted"]:
@@ -175,6 +202,49 @@ def run_once(
     finally:
         if live_adapter is not None:
             live_adapter.close()
+
+
+def monitor_live(strategies: list[str]) -> None:
+    """Check live account safety between daily strategy decisions."""
+    from fathom.exec.quotes import QuoteProvider
+
+    settings = get_settings()
+    if not settings.exec_live_enabled:
+        return
+    adapter = BinanceLiveAdapter(settings)
+    try:
+        with connection(settings) as conn:
+            for alias in strategies:
+                control = strategy_control_name(alias)
+                if not try_strategy_lock(conn, control):
+                    continue
+                try:
+                    ctrl = repos.get_exec_controls(conn, control)
+                    if not ctrl or ctrl.get("lane") != "CRYPTO":
+                        continue
+                    has_live = conn.execute(
+                        """
+                        SELECT 1 FROM exec_orders
+                        WHERE strategy = %s AND mode = 'live'
+                        LIMIT 1
+                        """,
+                        (control,),
+                    ).fetchone()
+                    if ctrl.get("mode") != "live" and not has_live:
+                        continue
+                    rec = reconcile_live_crypto(conn, strategy=control, adapter=adapter)
+                    if not rec.ok:
+                        logger.error("live monitor %s: %s", control, rec.reason)
+                    check_cumulative_loss(
+                        conn, settings, repos, control, quotes=QuoteProvider(settings)
+                    )
+                    conn.commit()
+                finally:
+                    unlock_strategy(conn, control)
+    except Exception:
+        logger.exception("live monitoring failed")
+    finally:
+        adapter.close()
 
 
 def maybe_run_chain_scan(last_chain_at: float) -> float:
@@ -306,7 +376,11 @@ def main(argv: list[str] | None = None) -> None:
         watchdog_state = WatchdogState()
         watchdog_notifier = TelegramNotifier(settings)
         periodic = None if args.no_periodic or args.mode == "off" else PeriodicRunner()
+        last_live_monitor = 0.0
         while True:
+            if args.live and time.monotonic() - last_live_monitor >= 300:
+                monitor_live(strategies)
+                last_live_monitor = time.monotonic()
             now = datetime.now(UTC)
             due = [
                 name

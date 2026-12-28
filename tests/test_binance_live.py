@@ -61,7 +61,7 @@ def _intent(**kwargs) -> OrderIntent:
     return OrderIntent(**base)  # type: ignore[arg-type]
 
 
-def test_binance_place_market():
+def test_binance_place_limit():
     settings = Settings.model_validate(
         {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s", "BINANCE_TESTNET": True}
     )
@@ -113,22 +113,100 @@ def test_buy_base_fee_net_qty():
     assert result.fee_usd == 0.00001 * 100.0
 
 
-def test_sell_clamped_to_free_balance():
+def test_sell_rejected_when_balance_is_insufficient():
     settings = Settings.model_validate(
         {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
     )
     ex = _FakeEx(free_btc=0.004)
     ad = BinanceLiveAdapter(settings, exchange=ex)
     result = ad.place(_intent(side="sell", qty=0.01))
+    assert result.status == "rejected"
+    assert result.reject_reason == "insufficient_balance"
+    assert ex.orders == []
+
+
+def test_live_order_is_bounded_ioc_limit():
+    settings = Settings.model_validate({"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"})
+    ex = _FakeEx()
+    calls = []
+    original = ex.create_order
+
+    def capture(*args):
+        calls.append(args)
+        return original(*args)
+
+    ex.create_order = capture  # type: ignore[method-assign]
+    ad = BinanceLiveAdapter(settings, exchange=ex)
+    result = ad.place(_intent(qty=0.2, notional_usd=20.0, limit_price=100.5))
     assert result.status == "filled"
-    assert ex.orders[0][3] == 0.004
+    _, kind, _, amount, price, params = calls[0]
+    assert kind == "limit"
+    assert price == 100.5
+    assert params["timeInForce"] == "IOC"
+    assert amount * price <= 10.0 + 1e-9
+
+
+def test_zero_fill_is_not_recorded_as_filled():
+    settings = Settings.model_validate({"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"})
+    ex = _FakeEx()
+    ex.create_order = lambda *a: {  # type: ignore[method-assign]
+        "id": "1", "status": "expired", "filled": 0, "amount": 0.01
+    }
+    result = BinanceLiveAdapter(settings, exchange=ex).place(_intent())
+    assert result.status == "rejected"
+    assert result.reject_reason == "ioc_unfilled"
+
+
+def test_timeout_queries_client_order_and_recovers_fill():
+    settings = Settings.model_validate({"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"})
+    ex = _FakeEx()
+    sent = []
+    looked = []
+
+    def timeout(*args):
+        sent.append(args)
+        raise TimeoutError("timeout")
+
+    def lookup(_id, market, params):
+        looked.append(params)
+        return {
+            "id": "found",
+            "clientOrderId": "a" * 36,
+            "status": "closed",
+            "side": "buy",
+            "amount": 0.01,
+            "filled": 0.01,
+            "average": 100.0,
+            "fee": {"cost": 0.001, "currency": "USDT"},
+        }
+
+    ex.create_order = timeout  # type: ignore[method-assign]
+    ex.fetch_order = lookup  # type: ignore[attr-defined]
+    result = BinanceLiveAdapter(settings, exchange=ex).place(_intent())
+    assert result.status == "filled"
+    assert result.venue_order_id == "found"
+    assert looked == [{"origClientOrderId": "a" * 36}]
+    assert len(sent) == 1
+
+
+def test_timeout_without_confirmation_remains_unknown():
+    settings = Settings.model_validate({"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"})
+    ex = _FakeEx()
+
+    def timeout(*args):
+        raise TimeoutError("timeout")
+
+    ex.create_order = timeout  # type: ignore[method-assign]
+    ex.fetch_order = timeout  # type: ignore[attr-defined]
+    result = BinanceLiveAdapter(settings, exchange=ex).place(_intent())
+    assert result.status == "unknown"
 
 
 def test_qty_below_precision_rejected():
     settings = Settings.model_validate(
         {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
     )
-    ex = _FakeEx(free_btc=0.0)
+    ex = _FakeEx(free_btc=1.0)
 
     def zero_precision(_market, _amount):
         return "0"

@@ -106,6 +106,7 @@ class ExecutionEngine:
                 realized_pnl_usd=float(r["realized_pnl_usd"]),
             )
             for r in rows
+            if r["mode"] == mode and r["strategy"] == strategy
         ]
 
     def _controls_for_mode(self, controls: ExecControls, mode: Mode) -> ExecControls:
@@ -125,7 +126,10 @@ class ExecutionEngine:
         if signal.side == "buy" and notional > controls.max_order_usd:
             notional = controls.max_order_usd
             qty = notional / signal.price if signal.price else 0.0
-        coid = client_order_id(signal.strategy, signal.signal_key)
+        coid = client_order_id(
+            signal.strategy,
+            f"live|{signal.signal_key}" if mode == "live" else signal.signal_key,
+        )
         return OrderIntent(
             strategy=signal.strategy,
             lane=signal.lane,
@@ -238,6 +242,10 @@ class ExecutionEngine:
         if mode == "off":
             return {"status": "skipped", "reason": "mode_off"}
 
+        source_mode = signal.meta.get("position_mode")
+        if source_mode is not None and source_mode != mode:
+            return {"status": "skipped", "reason": "position_mode_mismatch"}
+
         if mode == "live":
             gate = check_live_gate(
                 self.conn,
@@ -246,12 +254,56 @@ class ExecutionEngine:
                 db_mode=controls.mode,
             )
             if not gate.allow:
-                mode = "paper"
-                logger.warning("live gate failed (%s); falling back to paper", gate.reason)
+                logger.warning("live gate failed (%s); skipping signal", gate.reason)
+                return {"status": "skipped", "reason": f"live_gate:{gate.reason}"}
+            if signal.lane != "CRYPTO":
+                return {"status": "skipped", "reason": "live_venue_unsupported"}
+            from fathom.exec.safety import check_cumulative_loss
+
+            try:
+                stopped = check_cumulative_loss(
+                    self.conn,
+                    self.settings,
+                    self.store,
+                    signal.strategy,
+                    quotes=self.quotes,
+                )
+            except QuoteError as exc:
+                if signal.side == "buy":
+                    return {"status": "rejected", "reason": exc.reason}
+                stopped = False
+            if stopped:
+                controls = self._ensure_controls(signal.strategy, signal.lane)
+            if self.store is repos:
+                from fathom.exec.reconcile import reconcile_live_crypto
+
+                if self.live is None:
+                    self.live = BinanceLiveAdapter(self.settings)
+                rec = reconcile_live_crypto(
+                    self.conn, strategy=signal.strategy, adapter=self.live
+                )
+                if not rec.ok:
+                    return {
+                        "status": (
+                            "unknown" if rec.reason == "unresolved_live_order" else "rejected"
+                        ),
+                        "reason": f"reconcile:{rec.reason}",
+                    }
+                controls = self._ensure_controls(signal.strategy, signal.lane)
 
         controls = self._controls_for_mode(controls, mode)
         intent = self._signal_to_intent(signal, mode, controls)
         existing = self.store.find_exec_order_by_client_id(self.conn, intent.client_order_id)
+        if (
+            existing
+            and existing.get("status") == "rejected"
+            and hasattr(self.store, "latest_exec_order_for_signal")
+        ):
+            latest = self.store.latest_exec_order_for_signal(
+                self.conn, signal.strategy, signal.signal_key, mode
+            )
+            if latest:
+                existing = latest
         retryable = bool(
             existing
             and existing.get("status") == "rejected"
@@ -272,34 +324,56 @@ class ExecutionEngine:
             return {"status": "rejected", "reason": exc.reason}
         return submit_intent(self, intent, signal, mode, controls, self.store)
 
-    def collect_signals(self, strategy_alias: str) -> list[Signal]:
+    def collect_signals(
+        self, strategy_alias: str, *, force_mode: Mode | None = None
+    ) -> list[Signal]:
         control_name = strategy_control_name(strategy_alias)
         fn = resolve_strategy(strategy_alias)
+        mode = force_mode
+        if mode is None:
+            row = self.store.get_exec_controls(self.conn, control_name)
+            mode = "live" if row and row.get("mode") == "live" else "paper"
+        if mode == "off":
+            return []
+
+        def tagged(signals: list[Any]) -> list[Any]:
+            return [
+                replace(s, meta={**s.meta, "position_mode": mode})
+                if isinstance(s, Signal)
+                else s
+                for s in signals
+            ]
+
         if control_name == "cex_ma_paper":
             positions = {
                 p["symbol_or_market"]: p
-                for p in self.store.list_exec_positions(self.conn, strategy=control_name)
+                for p in self.store.list_exec_positions(
+                    self.conn, strategy=control_name, mode=mode
+                )
             }
-            # Also merge legacy paper positions
-            for sym in self.settings.paper_symbol_list:
-                if sym not in positions:
-                    legacy = self.store.get_paper_position(self.conn, sym, control_name)
-                    if legacy:
-                        positions[sym] = {
-                            "symbol_or_market": sym,
-                            "qty": legacy["qty"],
-                            "side": legacy["side"],
-                        }
-            return fn(settings=self.settings, positions=positions)
+            # Legacy positions belong only to paper trading.
+            if mode == "paper":
+                for sym in self.settings.paper_symbol_list:
+                    if sym not in positions:
+                        legacy = self.store.get_paper_position(self.conn, sym, control_name)
+                        if legacy:
+                            positions[sym] = {
+                                "symbol_or_market": sym,
+                                "qty": legacy["qty"],
+                                "side": legacy["side"],
+                            }
+            return tagged(fn(settings=self.settings, positions=positions))
         if control_name == "crypto_tsmom_daily":
             positions = {
                 p["symbol_or_market"]: p
                 for p in self.store.list_exec_positions(
-                    self.conn, strategy=control_name, mode="paper"
+                    self.conn, strategy=control_name, mode=mode
                 )
             }
-            return fn(settings=self.settings, positions=positions)
+            return tagged(fn(settings=self.settings, positions=positions))
         if control_name == "pred_edge_paper":
+            if mode != "paper":
+                return []
             open_m = self.store.list_open_pred_exec_markets(self.conn, control_name)
             exposure = self.store.get_open_exposure_usd(self.conn)
             return fn(
@@ -320,7 +394,7 @@ class ExecutionEngine:
             "rejects": 0,
             "recorded": 0,
         }
-        signals = self.collect_signals(strategy_alias)
+        signals = self.collect_signals(strategy_alias, force_mode=force_mode)
         detail["signals"] = len(signals)
         for sig in signals:
             if getattr(sig, "kind", None) == "alert" or (

@@ -44,7 +44,7 @@ class OrderIntent:
 
 @dataclass(frozen=True)
 class OrderResult:
-    status: Literal["filled", "partial", "rejected", "submitted", "cancelled"]
+    status: Literal["filled", "partial", "rejected", "submitted", "cancelled", "unknown"]
     price: float = 0.0
     qty: float = 0.0
     fee_usd: float = 0.0

@@ -603,8 +603,13 @@ def halt_exec_strategy(conn: psycopg.Connection, strategy: str, *, reason: str) 
         UPDATE exec_controls
         SET halted = TRUE, halt_reason = %s, updated_at = NOW()
         WHERE strategy = %s
+          AND NOT (
+            halted
+            AND halt_reason NOT IN ('daily_loss_limit', 'drawdown')
+            AND %s IN ('daily_loss_limit', 'drawdown')
+          )
         """,
-        (reason, strategy),
+        (reason, strategy, reason),
     )
 
 
@@ -731,6 +736,33 @@ def find_exec_order_by_client_id(
     ).fetchone()
 
 
+def unresolved_live_orders(conn: psycopg.Connection, strategy: str) -> list[dict[str, Any]]:
+    return list(
+        conn.execute(
+            """
+            SELECT * FROM exec_orders
+            WHERE strategy = %s AND mode = 'live'
+              AND status IN ('pending', 'submitted', 'unknown')
+            ORDER BY id
+            """,
+            (strategy,),
+        ).fetchall()
+    )
+
+
+def latest_exec_order_for_signal(
+    conn: psycopg.Connection, strategy: str, signal_key: str, mode: str
+) -> dict[str, Any] | None:
+    return conn.execute(
+        """
+        SELECT * FROM exec_orders
+        WHERE strategy = %s AND mode = %s AND signal_json ->> 'signal_key' = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (strategy, mode, signal_key),
+    ).fetchone()
+
+
 def latest_exec_order_for_symbol(
     conn: psycopg.Connection, strategy: str, symbol: str, mode: str
 ) -> dict[str, Any] | None:
@@ -846,6 +878,7 @@ def update_exec_order_status(
     filled_qty: float | None = None,
     fill_model: str | None = None,
     quote_snapshot: dict[str, Any] | None = None,
+    venue_detail: dict[str, Any] | None = None,
 ) -> None:
     columns = _exec_order_columns(conn)
     db_status = status
@@ -872,6 +905,9 @@ def update_exec_order_status(
     if quote_snapshot is not None and "quote_snapshot" in columns:
         sets.append("quote_snapshot = %(quote_snapshot)s::jsonb")
         params["quote_snapshot"] = json.dumps(quote_snapshot)
+    if venue_detail is not None and "venue_detail" in columns:
+        sets.append("venue_detail = %(venue_detail)s::jsonb")
+        params["venue_detail"] = json.dumps(venue_detail)
     if db_status in ("submitted", "partial", "filled") and "submitted_at" in columns:
         sets.append("submitted_at = COALESCE(submitted_at, NOW())")
     conn.execute(
