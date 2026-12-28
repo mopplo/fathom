@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "./env";
 import { supabase } from "./db";
 import { loadPredMarks, revaluePredPortfolio } from "./marks";
+import { CONSERVATIVE_POLYMARKET_RATE, polymarketFee, polymarketFeeRate } from "./fees";
 import {
   cryptoPaperStats,
   evaluateCryptoPaper,
@@ -481,13 +482,13 @@ app.get("/api/overview", async (c) => {
     fetchAllRows(
       db,
       "outcomes",
-      "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,market_snapshots(spread),candidates(spread))",
+      "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,fee_rate,market_snapshots(spread),candidates(spread))",
     ),
     db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
     db.from("exec_controls").select("*").order("strategy"),
     db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
     recentSnapshots(db, 1500),
-    db.from("markets").select("market_id,question,category").limit(600),
+    db.from("markets").select("market_id,question,category,feesEnabled:raw->feesEnabled,feeSchedule:raw->feeSchedule").limit(600),
     db
       .from("candidates")
       .select("market_id,question,yes_price,category,created_at")
@@ -554,9 +555,12 @@ app.get("/api/overview", async (c) => {
 
   const marketQuestions = new Map<string, string>();
   const marketCategory = new Map<string, string>();
+  const marketFeeRates = new Map<string, number>();
   for (const m of markets ?? []) {
     const mid = String(m.market_id ?? "");
     if (!mid) continue;
+    const feeRate = polymarketFeeRate(m);
+    if (feeRate != null) marketFeeRates.set(mid, feeRate);
     if (m.question) marketQuestions.set(mid, String(m.question));
     if (m.category) marketCategory.set(mid, normalizeCategory(m.category) ?? "other");
   }
@@ -640,7 +644,9 @@ app.get("/api/overview", async (c) => {
     const weight = predCal.shrinkage_w > 0 ? bucket.shrinkage_w : 0;
     if (weight <= 0) continue;
     const pCal = m + weight * (fc.p - m);
-    const netEdge = Math.abs(pCal - m) - 0.015;
+    const price = pCal >= m ? m : 1 - m;
+    const rate = marketFeeRates.get(mid) ?? CONSERVATIVE_POLYMARKET_RATE;
+    const netEdge = Math.abs(pCal - m) - polymarketFee(1, price, rate);
     if (netEdge > 0) {
       topPositivePred.push({
         market_id: mid,
@@ -840,12 +846,24 @@ app.get("/api/overview", async (c) => {
     "id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
   );
   const cryptoEvaluations = new Map<string, PaperEvaluation>();
+  const epochResult = await db.from("exec_paper_epochs").select("*");
+  const epochs = new Map<string, Record<string, any>>(
+    (epochResult.data ?? []).map((e: Record<string, any>) => [String(e.strategy), e]),
+  );
   await Promise.all(
     (controls ?? [])
       .filter((ctrl) => String(ctrl.lane || "CRYPTO") === "CRYPTO")
       .map(async (ctrl) => {
         const name = String(ctrl.strategy);
-        const stats = cryptoPaperStats(buyFills.data, name);
+        const epoch = epochs.get(name);
+        const epochStart = epoch?.started_at ? Date.parse(String(epoch.started_at)) : null;
+        const evaluationFills =
+          name === "crypto_tsmom_daily"
+            ? buyFills.data.filter(
+                (f) => epochStart != null && Date.parse(String(f.created_at ?? "")) >= epochStart,
+              )
+            : buyFills.data;
+        const stats = cryptoPaperStats(evaluationFills, name);
         const firstEquity = await db
           .from("equity_snapshots")
           .select("ts")
@@ -857,16 +875,19 @@ app.get("/api/overview", async (c) => {
         const times = [stats.first, Number.isFinite(equityTime) ? equityTime : null].filter(
           (t): t is number => t != null,
         );
-        const start = times.length ? Math.min(...times) : null;
+        const start =
+          name === "crypto_tsmom_daily" ? epochStart : times.length ? Math.min(...times) : null;
         const summary = strategyList.find((s) => s.strategy === name);
         const bankroll = Number(summary?.bankroll_usd ?? ctrl.bankroll_usd ?? 0);
-        const equity = Number(summary?.equity_usd ?? bankroll);
+        const baseline =
+          name === "crypto_tsmom_daily" ? Number(epoch?.baseline_realized_usd ?? 0) : 0;
+        const equity = Number(summary?.equity_usd ?? bankroll) - baseline;
         let benchmark: number | null = null;
         if (
           start != null &&
           name !== "cex_ma_paper" &&
-          Date.now() - start >= 14 * 86_400_000 &&
-          stats.closed >= 20
+          Date.now() - start >= 30 * 86_400_000 &&
+          stats.closed >= 5
         ) {
           const symbols = String(ctrl.symbol_whitelist || "BTCUSDT,ETHUSDT")
             .split(",")
@@ -1179,8 +1200,8 @@ app.get("/api/orders", async (c) => {
   let query = db
     .from("exec_orders")
     .select(
-      "id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,created_at," +
-        "signal_p:signal_json->p,signal_m:signal_json->m,signal_question:signal_json->>question",
+      "id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,created_at,data_flag," +
+        "exec_fills(price,qty),signal_p:signal_json->p,signal_m:signal_json->m,signal_question:signal_json->>question",
       { count: "exact" },
     );
   if (status === "filled") query = query.in("status", ["filled", "partial"]);
@@ -1204,12 +1225,20 @@ app.get("/api/orders", async (c) => {
       if (m.question) titles.set(String(m.market_id), String(m.question));
     }
   }
-  const orders = raw.map(({ signal_p, signal_m, signal_question, ...o }) => {
+  const orders = raw.map(({ signal_p, signal_m, signal_question, exec_fills, ...o }) => {
     const signal: Record<string, unknown> = {};
     if (signal_p != null) signal.p = signal_p;
     if (signal_m != null) signal.m = signal_m;
+    const fills = (Array.isArray(exec_fills) ? exec_fills : exec_fills ? [exec_fills] : []) as Array<{
+      price: number;
+      qty: number;
+    }>;
+    const filledQty = fills.reduce((a, f) => a + Number(f.qty || 0), 0);
+    const fillPrice =
+      filledQty > 0 ? fills.reduce((a, f) => a + Number(f.price) * Number(f.qty), 0) / filledQty : null;
     return {
       ...o,
+      fill_price: fillPrice,
       title: titles.get(String(o.symbol_or_market ?? "")) || signal_question || null,
       signal_json: signal,
     };
@@ -1379,7 +1408,7 @@ app.get("/api/evidence", async (c) => {
   const { data, error } = await fetchAllRows(
     db,
     "outcomes",
-    "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,market_snapshots(spread),candidates(spread))",
+    "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,fee_rate,market_snapshots(spread),candidates(spread))",
   );
   const raw = dedupeOutcomes<Record<string, unknown>>(data ?? []);
   const groups = groupCalibrationByVersion(raw);

@@ -6,6 +6,7 @@ import psycopg
 
 from fathom.adapters.categories import CATEGORIES
 from fathom.core.config import Settings
+from fathom.core.fees import polymarket_fee_rate
 from fathom.exec.types import Signal
 from fathom.portfolio.sizer import SizerConfig, size_probability
 from fathom.research.calibration import (
@@ -62,6 +63,7 @@ class PredEdgeStrategy:
                         "shrinkage_w": w,
                         "m": m,
                         "category": category,
+                        "polymarket_fee_rate": polymarket_fee_rate(row.get("fee_data")),
                         "liquidity": row.get("liquidity"),
                         "spread": row.get("spread"),
                         "hours_to_end": row.get("hours_to_end"),
@@ -85,7 +87,11 @@ def _load_forecast_rows(conn: psycopg.Connection, prompt_version: str) -> list[d
           c.spread,
           c.hours_to_end,
           c.question,
-          m.category
+          m.category,
+          jsonb_build_object(
+            'feesEnabled', m.raw -> 'feesEnabled',
+            'feeSchedule', m.raw -> 'feeSchedule'
+          ) AS fee_data
         FROM forecasts f
         LEFT JOIN LATERAL (
           SELECT liquidity, spread, hours_to_end, question
@@ -111,7 +117,15 @@ def _load_calibration_rows(
             SELECT o.brier_ai, o.brier_market, m.category,
                    o.market_id, o.outcome, f.id AS forecast_id,
                    f.created_at AS forecast_created_at, f.prompt_version, f.model,
-                   f.p, f.m, COALESCE(s.spread, c.spread) AS spread
+                   f.p, f.m, f.fee_rate, COALESCE(s.spread, c.spread) AS spread,
+                   CASE
+                     WHEN s.raw -> 'feesEnabled' IS NOT NULL THEN jsonb_build_object(
+                       'feesEnabled', s.raw -> 'feesEnabled',
+                       'feeSchedule', s.raw -> 'feeSchedule')
+                     ELSE jsonb_build_object(
+                       'feesEnabled', m.raw -> 'feesEnabled',
+                       'feeSchedule', m.raw -> 'feeSchedule')
+                   END AS fee_data
             FROM outcomes o
             JOIN forecasts f ON f.id = o.forecast_id
             LEFT JOIN markets m ON m.venue = o.venue AND m.market_id = o.market_id

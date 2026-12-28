@@ -113,17 +113,19 @@ def insert_forecast(
     snapshot_id: int | None,
     strategy: str,
     strategy_version: str,
+    fee_rate: float | None = None,
 ) -> int:
     row = conn.execute(
         """
         INSERT INTO forecasts
           (candidate_id, venue, market_id, p, m, rationale, counterargument, confidence,
            model, prompt_version, tokens_in, tokens_out, cost_usd, snapshot_id,
-           strategy, strategy_version)
+           strategy, strategy_version, fee_rate)
         VALUES
           (%(candidate_id)s, %(venue)s, %(market_id)s, %(p)s, %(m)s, %(rationale)s,
            %(counterargument)s, %(confidence)s, %(model)s, %(prompt_version)s, %(tokens_in)s,
-           %(tokens_out)s, %(cost_usd)s, %(snapshot_id)s, %(strategy)s, %(strategy_version)s)
+           %(tokens_out)s, %(cost_usd)s, %(snapshot_id)s, %(strategy)s, %(strategy_version)s,
+           %(fee_rate)s)
         RETURNING id
         """,
         {
@@ -143,6 +145,7 @@ def insert_forecast(
             "snapshot_id": snapshot_id,
             "strategy": strategy,
             "strategy_version": strategy_version,
+            "fee_rate": fee_rate,
         },
     ).fetchone()
     assert row is not None
@@ -335,9 +338,7 @@ def list_unsettled_trade_markets(conn: psycopg.Connection) -> list[dict[str, Any
     return list(rows)
 
 
-def settle_trades(
-    conn: psycopg.Connection, *, venue: str, market_id: str, outcome: str
-) -> int:
+def settle_trades(conn: psycopg.Connection, *, venue: str, market_id: str, outcome: str) -> int:
     from fathom.settle.metrics import trade_pnl
 
     rows = conn.execute(
@@ -750,6 +751,9 @@ def insert_exec_order(
     ]
     if strategy_version is not None and "strategy_version" in columns:
         fields.append("strategy_version")
+    reset = bool((signal_json or {}).get("paper_reset"))
+    if reset:
+        fields.append("data_flag")
     payload = {
         "client_order_id": client_order_id,
         "strategy": strategy,
@@ -766,6 +770,7 @@ def insert_exec_order(
         "signal_json": json.dumps(signal_json or {}),
         "venue_order_id": venue_order_id,
         "strategy_version": strategy_version or "",
+        "data_flag": "legacy_reset",
     }
     col_sql = ", ".join(fields)
     val_sql = ", ".join(
@@ -1088,9 +1093,7 @@ def latest_pred_prices(
         (ids, ids),
     ).fetchall()
     return {
-        str(r["market_id"]): float(r["yes_price"])
-        for r in rows
-        if r.get("yes_price") is not None
+        str(r["market_id"]): float(r["yes_price"]) for r in rows if r.get("yes_price") is not None
     }
 
 
@@ -1103,6 +1106,7 @@ def last_order_age_seconds(
         FROM exec_orders
         WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
           AND status IN ('filled', 'submitted', 'pending')
+          AND COALESCE(signal_json ->> 'paper_reset', 'false') <> 'true'
         ORDER BY created_at DESC
         LIMIT 1
         """,
@@ -1574,4 +1578,3 @@ def insert_backtest_run(
     if row is None:
         return None
     return int(row["id"])
-

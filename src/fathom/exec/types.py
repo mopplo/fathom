@@ -83,6 +83,7 @@ class ExecControls:
     bankroll_usd: float
     symbol_whitelist: tuple[str, ...]
     cooldown_seconds: int
+    paper_max_order_usd: float | None = None
 
 
 @dataclass(frozen=True)

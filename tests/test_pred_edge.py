@@ -38,8 +38,9 @@ def test_pred_edge_emits_when_threshold_met():
             "liquidity": 5000,
             "spread": 0.02,
             "hours_to_end": 48,
-            "question": "Will X?",
-        }
+                "question": "Will X?",
+                "fee_data": {"feesEnabled": True, "feeSchedule": {"rate": 0.01}},
+            }
     ]
     assert collect_pred_edge_signals(
         settings=settings, conn=_FakeConn(rows), open_markets=set()

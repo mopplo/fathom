@@ -13,6 +13,7 @@ from fathom.db.connection import connection
 from fathom.exec.adapters.binance_live import BinanceLiveAdapter
 from fathom.exec.engine import ExecutionEngine
 from fathom.exec.live_gate import check_live_gate
+from fathom.exec.paper_reset import ensure_paper_epoch
 from fathom.exec.reconcile import reconcile_live_crypto
 from fathom.exec.strategies import strategy_control_name
 from fathom.jobs.chain_scan import run_chain_scan
@@ -20,6 +21,7 @@ from fathom.jobs.watchdog import WatchdogState, maybe_run_watchdog
 from fathom.ledger.equity import maybe_auto_resume_daily_halt
 from fathom.ledger.mark import mark_open_positions
 from fathom.notify.telegram import TelegramNotifier
+from fathom.runner.daily import DAILY_RETRY, DAILY_STRATEGIES, begin_daily, finish_daily
 from fathom.runner.locks import try_strategy_lock, unlock_strategy
 from fathom.runner.scheduler import due_strategies
 from fathom.strategy.registry import find_spec, lane_for
@@ -36,6 +38,7 @@ def run_once(
     strategies: list[str],
     mode: str,
     live: bool,
+    retry_out: set[str] | None = None,
 ) -> int:
     settings = get_settings()
     detail: dict = {"strategies": {}, "mode": "live" if live else mode}
@@ -67,7 +70,7 @@ def run_once(
                                     strategy=control,
                                     lane=lane,
                                     mode="paper",
-                                    max_order_usd=50.0,
+                                    max_order_usd=settings.exec_live_max_order_usd,
                                     bankroll_usd=100.0,
                                     symbol_whitelist=",".join(settings.paper_symbol_list),
                                 )
@@ -88,9 +91,7 @@ def run_once(
                             )
                             if not gate.allow:
                                 logger.error("live gate blocked %s: %s", control, gate.reason)
-                                detail["strategies"][alias] = {
-                                    "error": f"live_gate:{gate.reason}"
-                                }
+                                detail["strategies"][alias] = {"error": f"live_gate:{gate.reason}"}
                                 continue
                             if live_adapter is not None:
                                 rec = reconcile_live_crypto(
@@ -107,9 +108,37 @@ def run_once(
                                 # Continue into run_strategy: RiskGate is reduce-only
                                 # (buys blocked, sells allowed to flatten).
 
+                        daily = control in DAILY_STRATEGIES
+                        if daily and not live and ctrl["mode"] != "off":
+                            reset = ensure_paper_epoch(engine, control)
+                            if not reset["ok"]:
+                                detail["strategies"][alias] = {
+                                    "error": f"paper_reset:{reset['reason']}",
+                                    "retry": True,
+                                }
+                                continue
+                        daily_now = datetime.now(UTC)
+                        daily_mode = "live" if live else "paper"
+                        if daily and not begin_daily(conn, control, daily_mode, daily_now):
+                            row = conn.execute(
+                                """
+                                SELECT status FROM exec_daily_runs
+                                WHERE strategy=%s AND mode=%s AND day=%s
+                                """,
+                                (control, daily_mode, daily_now.date()),
+                            ).fetchone()
+                            pending = not row or row["status"] != "ok"
+                            detail["strategies"][alias] = {
+                                "skipped": "daily_already_run" if not pending else "daily_wait",
+                                "retry": pending,
+                            }
+                            continue
                         result = engine.run_strategy(
-                            alias, force_mode=force_mode  # type: ignore[arg-type]
+                            alias,
+                            force_mode=force_mode,  # type: ignore[arg-type]
                         )
+                        if daily:
+                            finish_daily(conn, control, daily_mode, daily_now, result)
                         if live and ctrl["halted"]:
                             result = {**result, "halted_reduce_only": True}
                         detail["strategies"][alias] = result
@@ -124,6 +153,12 @@ def run_once(
 
                 repos.finish_job_run(conn, job_id, status="ok", detail=detail)
                 conn.commit()
+                if retry_out is not None:
+                    for alias, item in detail["strategies"].items():
+                        if isinstance(item, dict) and (
+                            item.get("retry") or item.get("skipped") == "locked"
+                        ):
+                            retry_out.add(alias)
                 logger.info("exec done: %s", detail)
                 return 0
             except Exception as exc:
@@ -161,9 +196,7 @@ def maybe_run_chain_scan(last_chain_at: float) -> float:
                 logger.exception("chain_scan failed (isolated)")
                 try:
                     conn.rollback()
-                    repos.finish_job_run(
-                        conn, job_id, status="error", detail={}, error=str(exc)
-                    )
+                    repos.finish_job_run(conn, job_id, status="error", detail={}, error=str(exc))
                     conn.commit()
                 except Exception:
                     logger.exception("failed to record chain_scan error")
@@ -269,18 +302,30 @@ def main(argv: list[str] | None = None) -> None:
     if args.loop:
         last_chain = 0.0
         last_run: dict[str, datetime] = {}
+        retry_at: dict[str, datetime] = {}
         watchdog_state = WatchdogState()
         watchdog_notifier = TelegramNotifier(settings)
         periodic = None if args.no_periodic or args.mode == "off" else PeriodicRunner()
         while True:
             now = datetime.now(UTC)
-            due = due_strategies(strategies, last_run, now)
+            due = [
+                name
+                for name in due_strategies(strategies, last_run, now)
+                if name not in retry_at or now >= retry_at[name]
+            ]
             code = 0
             if due:
-                code = run_once(strategies=due, mode=args.mode, live=args.live)
+                retry: set[str] = set()
+                code = run_once(strategies=due, mode=args.mode, live=args.live, retry_out=retry)
                 for name in due:
                     spec = find_spec(name)
-                    last_run[spec.control if spec else name] = now
+                    key = spec.control if spec else name
+                    retry_at.pop(name, None)
+                    if key in DAILY_STRATEGIES and (code != 0 or name in retry):
+                        last_run.pop(key, None)
+                        retry_at[name] = now + DAILY_RETRY
+                    else:
+                        last_run[key] = now
             if code not in (0, 1):
                 sys.exit(code)
             if with_chain:

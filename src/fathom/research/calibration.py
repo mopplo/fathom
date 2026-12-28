@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from fathom.core.fees import polymarket_fee, research_fee_rate
 from fathom.research.stats import skill_ci
 
 CalibrationStatus = Literal[
@@ -29,12 +30,15 @@ def shadow_trade_returns(rows: Iterable[Mapping[str, Any]], min_edge: float = 0.
         if not 0.0 < m < 1.0:
             continue
         spread = r.get("spread")
-        cost = 0.015
+        half_spread = 0.015
         if spread is not None:
             s = float(spread)
             if 0.0 <= s < float("inf"):
-                cost = s / 2.0 + (m + s / 2.0) * 0.001
-        entry = m + cost
+                half_spread = s / 2.0
+        price = m + half_spread
+        stored = r.get("fee_rate")
+        rate = float(stored) if stored is not None else research_fee_rate(r)
+        entry = price + polymarket_fee(1.0, price, rate)
         if entry >= 1.0 or p - entry < min_edge - 1e-12:
             continue
         out.append((1.0 if outcome == "yes" else 0.0) / entry - 1.0)

@@ -241,7 +241,8 @@ export function PredEvidence({
         )}
         <p class="meta ev-note">
           Earliest settled forecast per market and version. Buys YES with $10 when the AI is at least 8
-          points above the market after half the spread and fees (1.5% cost when the spread is missing).
+          points above the market after half the spread and the market's Polymarket taker fee
+          (1.5 percentage points when the spread is missing).
           These trades are never placed as orders.
         </p>
       </div>
@@ -280,7 +281,7 @@ export function PredEvidence({
           )}
         </div>
         <div>
-          <div class="ev-sub">Would trade now · after shrinkage and 1.5% cost</div>
+          <div class="ev-sub">Would trade now · after shrinkage and market fees</div>
           {(pred?.top_positive ?? []).length === 0 ? (
             <div class="empty-inline">No market clears the cost after shrinkage</div>
           ) : (

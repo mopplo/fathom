@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from fathom.runner.daily import DAILY_STRATEGIES, daily_start
 from fathom.strategy.registry import StrategySpec, load_specs
 
 
@@ -20,6 +21,11 @@ def due_strategies(
             due.append(name)
             continue
         previous = last_run.get(spec.control) or last_run.get(name)
+        if spec.control in DAILY_STRATEGIES:
+            start = daily_start(now)
+            if now >= start and (previous is None or previous < start):
+                due.append(name)
+            continue
         if previous is None:
             due.append(name)
             continue

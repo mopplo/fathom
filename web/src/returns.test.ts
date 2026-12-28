@@ -65,7 +65,9 @@ describe("returns and deduplication", () => {
     const ev = evidenceRows(rows, { prompt_version: "v0.2.0", model: "free-router" });
     const s = shadowReturns(ev);
     assert.equal(s.n, 2);
-    const a = 1 / (0.5 + 0.01 + 0.51 * 0.001) - 1;
+    const a = 1 / (0.5 + 0.01 + 0.05 * 0.51 * 0.49) - 1;
+    const free = shadowReturns(ev.map((r) => ({ ...r, fee_rate: 0 })));
+    assert.ok(Math.abs((free.mean_return ?? 0) - ((1 / 0.51 - 1) - 1) / 2) < 1e-9);
     const b = -1;
     assert.ok(Math.abs((s.mean_return ?? 0) - (a + b) / 2) < 1e-9);
     assert.ok(Math.abs(s.pnl_usd - 10 * (a + b)) < 1e-9);

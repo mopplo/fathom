@@ -8,6 +8,15 @@ from fathom.exec.idempotency import client_order_id
 from fathom.exec.types import Mode, OrderIntent, PositionView
 from fathom.portfolio.sizer import TargetPosition
 
+RETRYABLE_REJECTIONS = {
+    "quote_unavailable",
+    "stale_quote",
+    "fee_unavailable",
+    "book_insufficient",
+    "ioc_unfilled",
+    "cooldown",
+}
+
 
 def order_from_target(
     target: TargetPosition,
@@ -62,7 +71,11 @@ def submit_intent(
     from fathom.exec.types import ExecControls
 
     existing = repos.find_exec_order_by_client_id(engine.conn, intent.client_order_id)
-    if existing and intent.side == "sell" and existing.get("status") == "rejected":
+    if (
+        existing
+        and existing.get("status") == "rejected"
+        and (intent.side == "sell" or existing.get("reject_reason") in RETRYABLE_REJECTIONS)
+    ):
         # A rejected exit must remain retryable on the same bar.
         retry_key = f"{intent.signal_key}|retry|{uuid.uuid4().hex}"
         intent = replace(intent, client_order_id=client_order_id(intent.strategy, retry_key))
@@ -110,6 +123,10 @@ def submit_intent(
         last_order_age_s=last_age,
     )
     signal_json = {"signal_key": signal.signal_key, **signal.meta}
+    signal_json.pop("book", None)
+    for key in ("signal_price", "quote", "execution_model", "polymarket_fee_rate"):
+        if key in intent.meta:
+            signal_json[key] = intent.meta[key]
     if not decision.ok:
         if hasattr(repos, "latest_exec_order_for_symbol"):
             previous = repos.latest_exec_order_for_symbol(

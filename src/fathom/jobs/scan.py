@@ -11,6 +11,7 @@ import httpx
 
 from fathom.adapters.polymarket import PolymarketAdapter
 from fathom.core.config import Settings, get_settings
+from fathom.core.fees import polymarket_fee_rate
 from fathom.db import repos
 from fathom.db.connection import connect, connection
 from fathom.exec.strategies.pred_edge import _load_calibration_rows
@@ -227,6 +228,7 @@ def run(
                                     tokens_out=result.tokens_out,
                                     cost_usd=result.cost_usd,
                                     snapshot_id=snap_id,
+                                    fee_rate=polymarket_fee_rate(market.raw),
                                     strategy=settings.strategy_polymarket,
                                     strategy_version=version_for(
                                         settings.strategy_polymarket,
@@ -267,6 +269,7 @@ def run(
                                     meta={
                                         "m": candidate.yes_price,
                                         "spread": candidate.spread,
+                                        "polymarket_fee_rate": polymarket_fee_rate(market.raw),
                                         "liquidity": candidate.liquidity,
                                         "hours_to_end": candidate.hours_to_end,
                                         "market_id": candidate.market_id,

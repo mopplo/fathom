@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Literal
 
 import psycopg
@@ -11,7 +12,8 @@ from fathom.exec.adapters.binance_live import BinanceLiveAdapter
 from fathom.exec.adapters.paper import PaperAdapter
 from fathom.exec.idempotency import client_order_id
 from fathom.exec.live_gate import check_live_gate
-from fathom.exec.order_manager import submit_intent
+from fathom.exec.order_manager import RETRYABLE_REJECTIONS, submit_intent
+from fathom.exec.quotes import QuoteError, QuoteProvider, price_intent
 from fathom.exec.strategies import resolve_strategy, strategy_control_name
 from fathom.exec.types import (
     ExecControls,
@@ -20,6 +22,7 @@ from fathom.exec.types import (
     PositionView,
     Signal,
 )
+from fathom.portfolio.risk import MAX_QUOTE_AGE_S
 from fathom.strategy.view import View
 
 logger = logging.getLogger("fathom.exec")
@@ -27,9 +30,7 @@ logger = logging.getLogger("fathom.exec")
 
 def _parse_controls(row: dict[str, Any]) -> ExecControls:
     wl = tuple(
-        s.strip().upper()
-        for s in str(row.get("symbol_whitelist") or "").split(",")
-        if s.strip()
+        s.strip().upper() for s in str(row.get("symbol_whitelist") or "").split(",") if s.strip()
     )
     return ExecControls(
         strategy=str(row["strategy"]),
@@ -43,6 +44,11 @@ def _parse_controls(row: dict[str, Any]) -> ExecControls:
         bankroll_usd=float(row["bankroll_usd"]),
         symbol_whitelist=wl,
         cooldown_seconds=int(row.get("cooldown_seconds") or 300),
+        paper_max_order_usd=(
+            float(row["paper_max_order_usd"])
+            if row.get("paper_max_order_usd") is not None
+            else (50.0 if str(row["strategy"]) == "crypto_tsmom_daily" else None)
+        ),
     )
 
 
@@ -55,12 +61,14 @@ class ExecutionEngine:
         paper: PaperAdapter | None = None,
         live: BinanceLiveAdapter | None = None,
         store: Any | None = None,
+        quotes: Any | None = None,
     ) -> None:
         self.conn = conn
         self.settings = settings
         self.paper = paper or PaperAdapter(settings)
         self.live = live
         self.store = store if store is not None else repos
+        self.quotes = quotes if quotes is not None else QuoteProvider(settings)
 
     def _ensure_controls(self, strategy: str, lane: str) -> ExecControls:
         row = self.store.get_exec_controls(self.conn, strategy)
@@ -75,14 +83,10 @@ class ExecutionEngine:
                     if lane == "CRYPTO"
                     else self.settings.pred_edge_max_notional_usd
                 ),
-                bankroll_usd=(
-                    100.0 if lane == "CRYPTO" else self.settings.bankroll_usd
-                ),
+                bankroll_usd=(100.0 if lane == "CRYPTO" else self.settings.bankroll_usd),
                 daily_loss_limit_usd=5.0 if lane == "CRYPTO" else 25.0,
                 symbol_whitelist=(
-                    ",".join(self.settings.paper_symbol_list)
-                    if lane == "CRYPTO"
-                    else ""
+                    ",".join(self.settings.paper_symbol_list) if lane == "CRYPTO" else ""
                 ),
             )
             row = self.store.get_exec_controls(self.conn, strategy)
@@ -103,6 +107,16 @@ class ExecutionEngine:
             )
             for r in rows
         ]
+
+    def _controls_for_mode(self, controls: ExecControls, mode: Mode) -> ExecControls:
+        if mode == "paper" and controls.paper_max_order_usd is not None:
+            return replace(controls, max_order_usd=controls.paper_max_order_usd)
+        if mode == "live" and controls.lane == "CRYPTO":
+            return replace(
+                controls,
+                max_order_usd=min(controls.max_order_usd, self.settings.exec_live_max_order_usd),
+            )
+        return controls
 
     def _signal_to_intent(self, signal: Signal, mode: Mode, controls: ExecControls) -> OrderIntent:
         qty = signal.qty or 0.0
@@ -197,7 +211,27 @@ class ExecutionEngine:
                 mode = "paper"
                 logger.warning("live gate failed (%s); falling back to paper", gate.reason)
 
+        controls = self._controls_for_mode(controls, mode)
         intent = self._signal_to_intent(signal, mode, controls)
+        existing = self.store.find_exec_order_by_client_id(self.conn, intent.client_order_id)
+        retryable = bool(
+            existing
+            and existing.get("status") == "rejected"
+            and (intent.side == "sell" or existing.get("reject_reason") in RETRYABLE_REJECTIONS)
+        )
+        if existing and not retryable:
+            return {
+                "status": "duplicate",
+                "order_id": existing["id"],
+                "client_order_id": intent.client_order_id,
+            }
+        if signal.quote_age_s > MAX_QUOTE_AGE_S:
+            return submit_intent(self, intent, signal, mode, controls, self.store)
+        try:
+            quote = self.quotes.fetch(intent.lane, intent.venue, intent.symbol_or_market)
+            intent = price_intent(intent, quote, self.settings)
+        except QuoteError as exc:
+            return {"status": "rejected", "reason": exc.reason}
         return submit_intent(self, intent, signal, mode, controls, self.store)
 
     def collect_signals(self, strategy_alias: str) -> list[Signal]:
@@ -265,5 +299,11 @@ class ExecutionEngine:
                 detail["fills"] += 1
             elif result.get("status") == "rejected":
                 detail["rejects"] += 1
+            if (
+                result.get("reason") in RETRYABLE_REJECTIONS
+                or result.get("status") == "unknown"
+                or (sig.side == "sell" and result.get("status") == "partial")
+            ):
+                detail["retry"] = True
             logger.info("exec %s → %s", sig.signal_key, result)
         return detail
