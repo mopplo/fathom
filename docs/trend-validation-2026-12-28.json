@@ -1,0 +1,206 @@
+[
+  {
+    "strategy": "crypto_tsmom_daily",
+    "strategy_version": "20d37758331a",
+    "started_at": "2017-08-17T00:00:00+00:00",
+    "finished_at": "2026-12-28T00:00:00+00:00",
+    "params": {
+      "symbols": [
+        "BTCUSDT",
+        "ETHUSDT"
+      ],
+      "interval": "1d",
+      "sleeve_usd": 50.0,
+      "bankroll_usd": 100.0,
+      "segment": "full",
+      "fee_rate": 0.001,
+      "slippage_bps": 5.0,
+      "data_source": "binance_public"
+    },
+    "report": {
+      "pnl": 310.09022227581886,
+      "sharpe": 1.1316554785388309,
+      "max_drawdown": 0.23190655044674863,
+      "win_rate": 0.4878048780487805,
+      "turnover": 32.094121953736355,
+      "trades": 1320,
+      "benchmark_pnl": 739.1428602945688,
+      "excess_pnl": -429.0526380187499,
+      "benchmark_max_drawdown": 0.8701121407729054,
+      "brier": null,
+      "log_loss": null,
+      "validation": {
+        "validation": "trend_v2",
+        "passed": true,
+        "checks": {
+          "full_history": true,
+          "full_positive": true,
+          "double_cost_positive": true,
+          "recent_sharpe": true,
+          "max_drawdown": true,
+          "each_symbol_positive": true
+        },
+        "full": {
+          "pnl": 310.09022227581886,
+          "sharpe": 1.1316554785388309,
+          "max_drawdown": 0.23190655044674863,
+          "win_rate": 0.4878048780487805,
+          "turnover": 32.094121953736355,
+          "trades": 1320,
+          "benchmark_pnl": 739.1428602945688,
+          "excess_pnl": -429.0526380187499,
+          "benchmark_max_drawdown": 0.8701121407729054,
+          "brier": null,
+          "log_loss": null,
+          "full_closes": 237,
+          "symbol_pnl": {
+            "BTCUSDT": 196.09634758977538,
+            "ETHUSDT": 113.99387468604337
+          }
+        },
+        "double_cost": {
+          "pnl": 296.00234184206283,
+          "sharpe": 1.0950346350253801,
+          "max_drawdown": 0.2409731220493036,
+          "win_rate": 0.4725609756097561,
+          "turnover": 32.77793438403895,
+          "trades": 1320,
+          "benchmark_pnl": 737.8841447454115,
+          "excess_pnl": -441.88180290334867,
+          "benchmark_max_drawdown": 0.8701121407729054,
+          "brier": null,
+          "log_loss": null,
+          "full_closes": 237,
+          "symbol_pnl": {
+            "BTCUSDT": 188.04971089044466,
+            "ETHUSDT": 107.95263095161835
+          }
+        },
+        "before_2022": {
+          "pnl": 234.07067644162635,
+          "sharpe": 1.4784756800984016,
+          "max_drawdown": 0.23190655044674863,
+          "win_rate": 0.5345454545454545,
+          "turnover": 17.194245081121764,
+          "trades": 554,
+          "benchmark_pnl": 1050.9415023235,
+          "excess_pnl": -816.8708258818735,
+          "benchmark_max_drawdown": 0.8701121407729054,
+          "brier": null,
+          "log_loss": null,
+          "full_closes": 94,
+          "symbol_pnl": {
+            "BTCUSDT": 145.38119868271258,
+            "ETHUSDT": 88.68947775891384
+          }
+        },
+        "since_2022": {
+          "pnl": 76.01954583419251,
+          "sharpe": 0.838952428763524,
+          "max_drawdown": 0.1573032221925713,
+          "win_rate": 0.4540682414698163,
+          "turnover": 42.909932382353546,
+          "trades": 766,
+          "benchmark_pnl": -25.3204990544629,
+          "excess_pnl": 101.34004488865541,
+          "benchmark_max_drawdown": 0.6886996713789498,
+          "brier": null,
+          "log_loss": null,
+          "full_closes": 143,
+          "symbol_pnl": {
+            "BTCUSDT": 50.7151489070631,
+            "ETHUSDT": 25.304396927129527
+          }
+        },
+        "symbols": {
+          "BTCUSDT": {
+            "pnl": 196.09634758977575,
+            "sharpe": 1.1409051953182758,
+            "max_drawdown": 0.27032589479547875,
+            "win_rate": 0.47147147147147145,
+            "turnover": 31.206740787005504,
+            "trades": 676,
+            "benchmark_pnl": 527.361780920929,
+            "excess_pnl": -331.2654333311533,
+            "benchmark_max_drawdown": 0.8318705353076483,
+            "brier": null,
+            "log_loss": null,
+            "full_closes": 132,
+            "symbol_pnl": {
+              "BTCUSDT": 196.09634758977538
+            }
+          },
+          "ETHUSDT": {
+            "pnl": 113.9938746860432,
+            "sharpe": 0.8350736682363269,
+            "max_drawdown": 0.28548373256855974,
+            "win_rate": 0.5046439628482973,
+            "turnover": 33.35510950005797,
+            "trades": 644,
+            "benchmark_pnl": 211.78107937363973,
+            "excess_pnl": -97.78720468759653,
+            "benchmark_max_drawdown": 0.9396550481981527,
+            "brier": null,
+            "log_loss": null,
+            "full_closes": 105,
+            "symbol_pnl": {
+              "ETHUSDT": 113.99387468604337
+            }
+          }
+        },
+        "yearly": {
+          "2017": {
+            "return": 0.3027034244663118,
+            "sharpe": 2.792135880000466,
+            "max_drawdown": 0.12271449280747967
+          },
+          "2018": {
+            "return": -0.06560863899763159,
+            "sharpe": -0.31693433350361594,
+            "max_drawdown": 0.22949789871442994
+          },
+          "2019": {
+            "return": 0.43028070386671,
+            "sharpe": 1.5847845383598773,
+            "max_drawdown": 0.15532014954878784
+          },
+          "2020": {
+            "return": 0.46388804690097474,
+            "sharpe": 2.7681504534659824,
+            "max_drawdown": 0.06701100769063704
+          },
+          "2021": {
+            "return": 0.3107952018597857,
+            "sharpe": 1.4497170999720093,
+            "max_drawdown": 0.11101944407629358
+          },
+          "2022": {
+            "return": -0.044250576000253616,
+            "sharpe": -1.6949497566680216,
+            "max_drawdown": 0.04743378343888482
+          },
+          "2023": {
+            "return": 0.16354740425684056,
+            "sharpe": 1.9128418636972049,
+            "max_drawdown": 0.04518951699848899
+          },
+          "2024": {
+            "return": 0.05939188961902997,
+            "sharpe": 1.0309602285975734,
+            "max_drawdown": 0.05654112613682007
+          },
+          "2025": {
+            "return": 0.018656397083957943,
+            "sharpe": 0.6082094566416717,
+            "max_drawdown": 0.025245862503938322
+          },
+          "2026": {
+            "return": 0.022889147416973454,
+            "sharpe": 0.5194352759570852,
+            "max_drawdown": 0.027760510206273206
+          }
+        }
+      }
+    }
+  }
+]

@@ -114,6 +114,11 @@ class FakeRepos:
             "realized_pnl_usd": realized,
         }
 
+    def set_trend_components(
+        self, _conn: Any, strategy: str, symbol: str, mode: str, components: dict[str, float]
+    ) -> None:
+        self.positions[(strategy, symbol, mode)]["trend_components"] = dict(components)
+
     def find_exec_order_by_client_id(
         self, _conn: Any, client_order_id: str
     ) -> dict[str, Any] | None:

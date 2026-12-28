@@ -48,6 +48,7 @@ def kline_rows(
                 "open_time": _from_ms(row[0]),
                 "close_time": close_time,
                 "close": float(row[4]),
+                "open": float(row[1]),
             }
         )
     return out

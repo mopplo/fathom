@@ -14,6 +14,7 @@ class Bar:
     open_time: datetime
     close_time: datetime
     close: float
+    open: float | None = None
 
 
 @dataclass(frozen=True)

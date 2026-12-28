@@ -228,6 +228,7 @@ def submit_intent(
             qty=result.qty,
             price=result.price,
             fee_usd=result.fee_usd,
+            meta=intent.meta,
         )
         repos.insert_exec_fill(
             engine.conn,

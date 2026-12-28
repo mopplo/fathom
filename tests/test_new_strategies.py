@@ -53,7 +53,9 @@ def test_tsmom_backtest_buys_a_rising_market_and_skips_a_falling_one():
         series = []
         for i, close in enumerate(closes):
             open_time = start + timedelta(days=i)
-            series.append(Bar(open_time, open_time + timedelta(days=1), float(close)))
+            series.append(
+                Bar(open_time, open_time + timedelta(days=1), float(close), open=float(close))
+            )
         bars[(symbol, "1d")] = series
     strategy = CryptoTsmomStrategy(["BTCUSDT", "ETHUSDT"], lookback=20, vol_window=10)
     result = run_backtest(

@@ -689,6 +689,22 @@ def upsert_exec_position(
     )
 
 
+def set_trend_components(
+    conn: psycopg.Connection,
+    strategy: str,
+    symbol: str,
+    mode: str,
+    components: dict[str, float],
+) -> None:
+    conn.execute(
+        """
+        UPDATE exec_positions SET trend_components = %s::jsonb
+        WHERE strategy = %s AND symbol_or_market = %s AND mode = %s
+        """,
+        (json.dumps(components), strategy, symbol, mode),
+    )
+
+
 def find_exec_order_by_client_id(
     conn: psycopg.Connection, client_order_id: str
 ) -> dict[str, Any] | None:
@@ -1466,7 +1482,7 @@ def load_kline_history(
         return list(
             conn.execute(
                 """
-                SELECT open_time, close_time, close
+                SELECT open_time, close_time, close, open
                 FROM kline_history
                 WHERE instrument = %(instrument)s AND interval = %(interval)s
                   AND close_time >= %(start)s AND close_time <= %(end)s
@@ -1491,11 +1507,14 @@ def insert_kline_history(conn: psycopg.Connection, rows: list[dict[str, Any]]) -
     with conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO kline_history (instrument, interval, open_time, close_time, close)
-            VALUES (%(instrument)s, %(interval)s, %(open_time)s, %(close_time)s, %(close)s)
-            ON CONFLICT (instrument, interval, open_time) DO NOTHING
+            INSERT INTO kline_history (instrument, interval, open_time, close_time, close, open)
+            VALUES (%(instrument)s, %(interval)s, %(open_time)s, %(close_time)s, %(close)s,
+                    %(open)s)
+            ON CONFLICT (instrument, interval, open_time) DO UPDATE
+              SET open = EXCLUDED.open
+              WHERE kline_history.open IS NULL AND EXCLUDED.open IS NOT NULL
             """,
-            rows,
+            [{"open": None, **row} for row in rows],
         )
     return len(rows)
 

@@ -153,6 +153,44 @@ class ExecutionEngine:
         qty: float,
         price: float,
         fee_usd: float,
+        meta: dict[str, Any] | None = None,
+    ) -> float:
+        """Apply fill to position ledger. Returns realized PnL for this fill."""
+        realized_fill = self._write_fill_position(
+            strategy=strategy,
+            lane=lane,
+            symbol=symbol,
+            mode=mode,
+            side=side,
+            qty=qty,
+            price=price,
+            fee_usd=fee_usd,
+        )
+        if meta and isinstance(meta.get("trend_target"), dict):
+            from fathom.exec.strategies.tsmom import blend_components
+
+            pos = self.store.get_exec_position(self.conn, strategy, symbol, mode)
+            actual = float(pos["qty"]) if pos else 0.0
+            components = blend_components(
+                {k: float(v) for k, v in (meta.get("trend_before") or {}).items()},
+                {k: float(v) for k, v in meta["trend_target"].items()},
+                actual,
+            )
+            if hasattr(self.store, "set_trend_components"):
+                self.store.set_trend_components(self.conn, strategy, symbol, mode, components)
+        return realized_fill
+
+    def _write_fill_position(
+        self,
+        *,
+        strategy: str,
+        lane: str,
+        symbol: str,
+        mode: Mode,
+        side: Literal["buy", "sell"],
+        qty: float,
+        price: float,
+        fee_usd: float,
     ) -> float:
         """Apply fill to position ledger. Returns realized PnL for this fill."""
         pos = self.store.get_exec_position(self.conn, strategy, symbol, mode)
