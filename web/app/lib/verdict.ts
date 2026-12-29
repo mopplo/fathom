@@ -186,6 +186,7 @@ export function orderReason(order: Record<string, unknown>): string {
     return "No forecast stored with this order";
   }
   const side = String(order.side ?? "");
+  if (order.data_flag === "legacy_reset" || sig.paper_reset === true) return "Paper epoch reset";
   if (side === "buy") return "Trend signal: go long";
   if (side === "sell") return "Trend signal: exit to cash";
   return side || "—";

@@ -14,6 +14,7 @@ INTERVALS = {
     "scan": timedelta(hours=2),
     "history": timedelta(minutes=15),
     "settle": timedelta(hours=1),
+    "arb_census": timedelta(minutes=15),
 }
 RETRY_AFTER_FAILURE = timedelta(minutes=10)
 
@@ -72,6 +73,12 @@ def run_history() -> int:
     finally:
         client.close()
         cex.close()
+
+
+def run_arb_census() -> int:
+    from fathom.jobs.arb_census import run
+
+    return run()
 
 
 def run_periodic(

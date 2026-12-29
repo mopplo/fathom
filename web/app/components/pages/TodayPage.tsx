@@ -13,6 +13,7 @@ import {
 } from "../../lib/verdict";
 import { cryptoQuotes, drawer, openMarket, overview, selectedId, tab } from "../../store";
 import { ActionAlerts } from "../desk/ActionAlerts";
+import { EquityCurve } from "../charts/EquityCurve";
 import { EmptyState } from "../EmptyState";
 import { MarkTime } from "../ledger/MarkTime";
 
@@ -83,7 +84,8 @@ export function TodayPage() {
   const [showIdle, setShowIdle] = useState(false);
   const ov = overview.value;
   const promotions = ov?.promotion ?? [];
-  const positions = ov?.open_positions ?? [];
+  const positions = (ov?.open_positions ?? []).filter((p) => !p.dust);
+  const dust = (ov?.open_positions ?? []).filter((p) => p.dust);
   const minSamples =
     promotions.find((p) => p.strategy === PRED_GATE_STRATEGY)?.min_samples ?? DEFAULT_PRED_MIN_SAMPLES;
 
@@ -167,6 +169,62 @@ export function TodayPage() {
         />
       </section>
 
+      <section class="ov-card trend-status">
+        <div class="section-h-bar">
+          <span>TREND PAPER</span>
+          <span class="muted">equity since this paper epoch, against BTC buy and hold</span>
+        </div>
+        {!ov ? (
+          <EmptyState title="Loading…" />
+        ) : (
+          <>
+            <div class="trend-charts">
+              <div>
+                <div class="meta">Equity and BTC buy and hold</div>
+                <EquityCurve
+                  series={ov.trend?.equity ?? []}
+                  compare={ov.trend?.btc_hold}
+                  shadeDrawdown
+                  empty="No equity marks since this paper epoch"
+                />
+              </div>
+              <div>
+                <div class="meta">Drawdown from the epoch peak</div>
+                <EquityCurve
+                  series={ov.trend?.drawdown ?? []}
+                  unit="pct"
+                  empty="No drawdown yet"
+                />
+              </div>
+            </div>
+            <dl class="trend-facts">
+              <div>
+                <dt>Last run</dt>
+                <dd>{ov.trend?.last_result ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Why no trade</dt>
+                <dd>{ov.trend?.no_trade_reason || "Last run traded"}</dd>
+              </div>
+              <div>
+                <dt>Next run</dt>
+                <dd>{ov.trend?.next_run_at ? ov.trend.next_run_at.replace("T", " ").replace(".000Z", " UTC") : "—"}</dd>
+              </div>
+              <div>
+                <dt>Halt room</dt>
+                <dd>
+                  {ov.trend ? `${(ov.trend.halt_room * 100).toFixed(1)}% before the 20% stop` : "—"}
+                </dd>
+              </div>
+              <div>
+                <dt>Daily loss room</dt>
+                <dd>{ov.trend ? `$${ov.trend.daily_loss_room.toFixed(2)} left today` : "—"}</dd>
+              </div>
+            </dl>
+          </>
+        )}
+      </section>
+
       <section class="ov-card">
         <div class="section-h-bar">
           <span>STRATEGIES</span>
@@ -218,8 +276,10 @@ export function TodayPage() {
           </div>
           {!ov ? (
             <EmptyState title="Loading…" />
-          ) : positions.length === 0 ? (
+          ) : positions.length === 0 && dust.length === 0 ? (
             <EmptyState title="No open positions" reason="Capital stays in cash until a strategy fires" />
+          ) : positions.length === 0 ? (
+            <EmptyState title="No open positions" reason="Only unsellable dust remains" />
           ) : (
             <table class="desk-table">
               <thead>
@@ -263,6 +323,15 @@ export function TodayPage() {
               </tbody>
             </table>
           )}
+          {dust.length > 0 ? (
+            <ul class="dust-list">
+              {dust.map((p) => (
+                <li key={`${p.strategy}:${p.symbol_or_market}`}>
+                  <span class="dust-tag">零头</span> {p.symbol_or_market} · qty {fmtNum(p.qty, 6)} · not counted as open
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
 
         <section class="ov-card">

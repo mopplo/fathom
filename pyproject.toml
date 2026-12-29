@@ -31,6 +31,7 @@ fathom-backtest = "fathom.backtest.cli:main"
 fathom-history = "fathom.history.collect:main"
 fathom-recategorize = "fathom.jobs.recategorize:main"
 fathom-testnet-check = "fathom.jobs.testnet_check:main"
+fathom-arb-census = "fathom.jobs.arb_census:main"
 
 [build-system]
 requires = ["hatchling"]

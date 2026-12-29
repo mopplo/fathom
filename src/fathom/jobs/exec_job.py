@@ -321,7 +321,13 @@ class PeriodicRunner:
         self._recategorized = False
 
     def _work(self) -> None:
-        from fathom.jobs.periodic import run_history, run_periodic, run_scan, run_settle
+        from fathom.jobs.periodic import (
+            run_arb_census,
+            run_history,
+            run_periodic,
+            run_scan,
+            run_settle,
+        )
 
         settings = get_settings()
         if not self._recategorized:
@@ -336,7 +342,7 @@ class PeriodicRunner:
             except Exception:
                 logger.exception("category backfill failed (isolated)")
                 self._recategorized = True
-        jobs = [("history", run_history), ("settle", run_settle)]
+        jobs = [("history", run_history), ("settle", run_settle), ("arb_census", run_arb_census)]
         if settings.opencode_api_key:
             jobs.append(("scan", run_scan))
         elif not self._warned_missing_key:

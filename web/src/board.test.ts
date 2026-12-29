@@ -11,7 +11,9 @@ import {
   skillSeries,
   computePredCalibration,
   groupCalibrationByVersion,
+  buildTrendStatus,
   enrichOpenPositions,
+  openPositionCount,
   laneForVenue,
   lastActivityByStrategy,
   liveEdge,
@@ -321,6 +323,96 @@ describe("board helpers", () => {
     assert.ok(Math.abs(out[0].unrealized_usd - 2.0) < 1e-9);
     assert.equal(out[0].age_hours, 12);
     assert.ok(Math.abs(out[1].unrealized_usd - 2.0) < 1e-9);
+  });
+
+  it("marks unsellable crypto leftovers as dust and leaves them out of the open count", () => {
+    const out = enrichOpenPositions({
+      positions: [
+        {
+          strategy: "crypto_tsmom_daily",
+          lane: "CRYPTO",
+          mode: "paper",
+          symbol_or_market: "ETHUSDT",
+          side: "long",
+          qty: 0.00007085782678804,
+          avg_price: 3500,
+        },
+        {
+          strategy: "crypto_tsmom_daily",
+          lane: "CRYPTO",
+          mode: "paper",
+          symbol_or_market: "BTCUSDT",
+          side: "long",
+          qty: 0.002,
+          avg_price: 100000,
+        },
+      ],
+      marketQuestions: new Map(),
+      predYesPrices: new Map(),
+      cryptoMarks: new Map([
+        ["ETHUSDT", 3500],
+        ["BTCUSDT", 100000],
+      ]),
+    });
+    assert.equal(out[0].dust, true);
+    assert.equal(out[1].dust, false);
+    assert.equal(openPositionCount(out), 1);
+  });
+
+  it("builds epoch equity, drawdown, BTC hold and the reason a trend run did not trade", () => {
+    const status = buildTrendStatus({
+      epochStartedAt: "2026-12-30T00:01:00.000Z",
+      nowMs: Date.parse("2026-12-30T12:00:00.000Z"),
+      bankroll: 200,
+      equity: 196,
+      todayPnl: -4,
+      dailyLossLimit: 20,
+      haltDrawdown: 0.2,
+      snapshots: [
+        { ts: "2026-12-29T00:00:00.000Z", cash: 200, mtm_value: 0 },
+        { ts: "2026-12-30T00:01:00.000Z", cash: 200, mtm_value: 0 },
+        { ts: "2026-12-30T06:00:00.000Z", cash: 100, mtm_value: 110 },
+        { ts: "2026-12-30T12:00:00.000Z", cash: 196, mtm_value: 0 },
+      ],
+      btcCloses: [
+        { t: "2026-12-30T00:01:00.000Z", close: 100 },
+        { t: "2026-12-30T06:00:00.000Z", close: 110 },
+        { t: "2026-12-30T12:00:00.000Z", close: 105 },
+      ],
+      dailyRun: {
+        status: "ok",
+        finished_at: "2026-12-30T00:02:00.000Z",
+        detail: { signals: 0, fills: 0 },
+      },
+    });
+    assert.equal(status.equity.length, 3);
+    assert.equal(status.equity[0].equity, 200);
+    assert.ok(Math.abs(status.drawdown[2].equity - -0.066666) < 1e-4);
+    assert.equal(status.btc_hold[0].equity, 200);
+    assert.ok(Math.abs(status.btc_hold[1].equity - 220) < 1e-9);
+    assert.equal(status.last_result, "ok");
+    assert.equal(status.no_trade_reason, "No direction change");
+    assert.equal(status.next_run_at, "2026-12-31T00:01:00.000Z");
+    assert.ok(Math.abs(status.halt_room - (0.2 - 0.066666)) < 1e-3);
+    assert.equal(status.daily_loss_room, 16);
+  });
+
+  it("explains an epoch wait before the first paper run", () => {
+    const status = buildTrendStatus({
+      epochStartedAt: "2026-12-30T00:01:00.000Z",
+      nowMs: Date.parse("2026-12-29T12:00:00.000Z"),
+      bankroll: 200,
+      equity: 200,
+      todayPnl: 0,
+      dailyLossLimit: 20,
+      haltDrawdown: 0.2,
+      snapshots: [],
+      btcCloses: [],
+      dailyRun: null,
+    });
+    assert.equal(status.equity.length, 0);
+    assert.equal(status.no_trade_reason, "Waiting for the paper epoch to start");
+    assert.equal(status.next_run_at, "2026-12-30T00:01:00.000Z");
   });
 
   it("summarizes chain signal forward returns and builds actionable alerts", () => {

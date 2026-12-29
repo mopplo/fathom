@@ -436,7 +436,131 @@ export type EnrichedOpenPosition = {
   age_hours: number | null;
   mark_at?: string | null;
   mark_stale?: boolean;
+  dust?: boolean;
 };
+
+const CRYPTO_MIN_QTY: Record<string, number> = { BTCUSDT: 0.00001, ETHUSDT: 0.0001 };
+const CRYPTO_MIN_NOTIONAL = 5;
+
+export function isUnsellableDust(lane: string, symbol: string, qty: number, notional: number): boolean {
+  if (lane !== "CRYPTO" || !(qty > 0)) return false;
+  const minQty = CRYPTO_MIN_QTY[symbol] ?? 0;
+  return qty + 1e-12 < minQty || notional + 1e-9 < CRYPTO_MIN_NOTIONAL;
+}
+
+export function openPositionCount(positions: Array<{ dust?: boolean }>): number {
+  return positions.filter((row) => !row.dust).length;
+}
+
+export type TrendPoint = { t: string; equity: number };
+
+export type TrendStatus = {
+  epoch_started_at: string | null;
+  equity: TrendPoint[];
+  drawdown: TrendPoint[];
+  btc_hold: TrendPoint[];
+  last_result: string;
+  no_trade_reason: string;
+  next_run_at: string | null;
+  halt_room: number;
+  daily_loss_room: number;
+};
+
+function nextDailyRun(nowMs: number): string {
+  const now = new Date(nowMs);
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 1);
+  const next = nowMs < today ? today : today + 86_400_000;
+  return new Date(next).toISOString();
+}
+
+export function buildTrendStatus({
+  epochStartedAt,
+  nowMs,
+  bankroll,
+  equity,
+  todayPnl,
+  dailyLossLimit,
+  haltDrawdown,
+  snapshots,
+  btcCloses,
+  dailyRun,
+}: {
+  epochStartedAt: string | null;
+  nowMs: number;
+  bankroll: number;
+  equity: number;
+  todayPnl: number;
+  dailyLossLimit: number;
+  haltDrawdown: number;
+  snapshots: Array<Record<string, unknown>>;
+  btcCloses: Array<{ t: string; close: number }>;
+  dailyRun: Record<string, unknown> | null;
+}): TrendStatus {
+  const epochMs = epochStartedAt ? Date.parse(epochStartedAt) : Number.NaN;
+  const series = snapshots
+    .filter((row) => {
+      const ts = Date.parse(String(row.ts ?? ""));
+      return Number.isFinite(ts) && (!Number.isFinite(epochMs) || ts >= epochMs);
+    })
+    .map((row) => ({
+      t: String(row.ts ?? ""),
+      equity: Number(row.cash ?? 0) + Number(row.mtm_value ?? 0),
+    }));
+  let peak = series[0]?.equity ?? equity ?? bankroll;
+  const drawdown = series.map((point) => {
+    peak = Math.max(peak, point.equity);
+    return { t: point.t, equity: peak > 0 ? point.equity / peak - 1 : 0 };
+  });
+  const currentDd = drawdown.length ? Math.abs(Math.min(0, drawdown[drawdown.length - 1].equity)) : 0;
+  const startEquity = series[0]?.equity ?? bankroll;
+  const closes = btcCloses.filter((row) => {
+    const ts = Date.parse(row.t);
+    return Number.isFinite(ts) && row.close > 0 && (!Number.isFinite(epochMs) || ts >= epochMs);
+  });
+  const firstClose = closes[0]?.close ?? 0;
+  const btcHold = firstClose > 0
+    ? closes.map((row) => ({ t: row.t, equity: startEquity * (row.close / firstClose) }))
+    : [];
+
+  const detailRaw = dailyRun?.detail;
+  const detail = detailRaw && typeof detailRaw === "object" ? (detailRaw as Record<string, unknown>) : {};
+  const fills = Number(detail.fills ?? 0);
+  const signals = Number(detail.signals ?? 0);
+  let noTrade = "";
+  if (Number.isFinite(epochMs) && nowMs < epochMs) {
+    noTrade = "Waiting for the paper epoch to start";
+  } else if (!dailyRun) {
+    noTrade = "No daily run recorded yet";
+  } else if (fills > 0) {
+    noTrade = "";
+  } else if (signals === 0) {
+    noTrade = "No direction change";
+  } else {
+    noTrade = "Signals did not fill";
+  }
+
+  const lastResult = dailyRun ? String(dailyRun.status ?? "unknown") : "none";
+  const dailyOk = Boolean(dailyRun && String(dailyRun.status) === "ok");
+  const nextRun =
+    Number.isFinite(epochMs) && nowMs < epochMs
+      ? new Date(epochMs).toISOString()
+      : dailyOk
+        ? nextDailyRun(nowMs)
+        : new Date(nowMs).toISOString();
+
+  const lossUsed = Math.max(0, -todayPnl);
+  return {
+    epoch_started_at: epochStartedAt,
+    equity: series,
+    drawdown,
+    btc_hold: btcHold,
+    last_result: lastResult,
+    no_trade_reason: noTrade,
+    next_run_at: nextRun,
+    halt_room: Math.max(0, haltDrawdown - currentDd),
+    daily_loss_room: Math.max(0, dailyLossLimit - lossUsed),
+  };
+}
 
 export function enrichOpenPositions({
   positions,
@@ -492,6 +616,7 @@ export function enrichOpenPositions({
       notional_usd: mark * qty,
       unrealized_usd: (mark - avg) * qty,
       age_hours: ageHours,
+      dust: isUnsellableDust(lane, sym, qty, mark * qty),
       ...(lane === "PRED" && predMarkTimes
         ? {
             mark_at: predMarkTimes.get(sym) ?? null,
