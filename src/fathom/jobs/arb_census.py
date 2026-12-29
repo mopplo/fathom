@@ -263,13 +263,14 @@ def _candidate(event: dict[str, Any]) -> bool:
     bids = [market.get("bestBid") for market in opened]
     yes_cheap = all(price is not None for price in asks) and sum(float(p) for p in asks) < 1.0
     no_cheap = all(price is not None for price in bids) and sum(float(p) for p in bids) > 1.0
-    return yes_cheap or no_cheap or any(price is None for price in asks + bids)
+    return yes_cheap or no_cheap
 
 
 def run() -> int:
     from fathom.history.collect import clob_book_fetcher
 
     settings = get_settings()
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     client = httpx.Client(timeout=20.0)
     try:
         with connection(settings) as conn:
