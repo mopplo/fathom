@@ -199,29 +199,56 @@ def scan_events(fetch_events: EventFetcher, fetch_book: BookFetcher) -> dict[str
     }
 
 
+_EVENT_KEYS = ("id", "slug", "negRisk", "negRiskAugmented")
+_MARKET_KEYS = (
+    "conditionId",
+    "id",
+    "clobTokenIds",
+    "active",
+    "closed",
+    "feesEnabled",
+    "feeSchedule",
+    "question",
+    "bestAsk",
+    "bestBid",
+)
+
+
+def _slim_event(event: dict[str, Any]) -> dict[str, Any]:
+    markets = []
+    for market in event.get("markets") or []:
+        if isinstance(market, dict):
+            markets.append({key: market.get(key) for key in _MARKET_KEYS})
+    slim = {key: event.get(key) for key in _EVENT_KEYS}
+    slim["markets"] = markets
+    return slim
+
+
 def fetch_neg_risk_events(settings: Settings, client: httpx.Client) -> list[dict[str, Any]]:
+    """Gamma ignores negRisk filters, and full event pages are too large to retain."""
     events: list[dict[str, Any]] = []
     offset = 0
-    for _ in range(20):
+    for _ in range(60):
         resp = client.get(
             f"{settings.polymarket_gamma_base}/events",
             params={
-                "limit": 100,
+                "limit": 50,
                 "offset": offset,
                 "active": "true",
                 "closed": "false",
-                "negRisk": "true",
             },
         )
         resp.raise_for_status()
         payload = resp.json()
-        page = payload if isinstance(payload, list) else payload.get("data") or []
+        page = payload if isinstance(payload, list) else []
         if not page:
             break
-        events.extend(page)
-        if len(page) < 100:
+        for event in page:
+            if isinstance(event, dict) and event.get("negRisk"):
+                events.append(_slim_event(event))
+        if len(page) < 50:
             break
-        offset += 100
+        offset += 50
     return events
 
 

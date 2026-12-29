@@ -1,4 +1,4 @@
-from fathom.jobs.arb_census import evaluate_event, scan_events
+from fathom.jobs.arb_census import _slim_event, evaluate_event, scan_events
 
 
 def _market(market_id: str, yes: str, no: str, *, closed: bool = False) -> dict:
@@ -72,6 +72,27 @@ def test_closed_leg_makes_the_yes_set_incomplete():
     books = {"ya": _book(0.4, 40), "yb": _book(0.4, 40), "na": _book(0.3, 40), "nb": _book(0.3, 40)}
     rows = evaluate_event(event, books)
     assert all(row["kind"] != "yes_basket" for row in rows)
+
+
+def test_slim_event_drops_bulky_fields_and_keeps_basket_inputs():
+    slim = _slim_event(
+        {
+            "id": "e1",
+            "negRisk": True,
+            "description": "x" * 1000,
+            "markets": [
+                {
+                    "conditionId": "a",
+                    "clobTokenIds": ["ya", "na"],
+                    "bestAsk": 0.4,
+                    "image": "https://example.invalid/big.png",
+                }
+            ],
+        }
+    )
+    assert "description" not in slim
+    assert "image" not in slim["markets"][0]
+    assert slim["markets"][0]["bestAsk"] == 0.4
 
 
 def test_scan_uses_reads_only_and_does_not_place_orders():
