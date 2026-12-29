@@ -54,7 +54,7 @@ control = "crypto_tsmom_daily"
 lookbacks = [20, 30, 60]
 vol_window = 20
 vol_target = 0.01
-execution = "next_open_direction_changes_v3"
+execution = "next_open_direction_changes_v4"
 
 [crypto_tsmom_daily.promotion]
 min_samples = 20

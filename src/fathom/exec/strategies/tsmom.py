@@ -61,19 +61,31 @@ def blend_components(
     before: dict[str, float],
     target: dict[str, float],
     actual: float,
+    *,
+    rules: Any = None,
+    price: float = 0.0,
 ) -> dict[str, float]:
-    """Component state after a full or partial fill."""
+    """Component state after a fill. An order short by dust or at most 1% counts as done."""
     if actual <= 1e-12:
         return {k: 0.0 for k in target}
     start = sum(before.values())
     end = sum(target.values())
-    if abs(end - start) <= 1e-15:
-        values = dict(target)
-    else:
-        fraction = min(1.0, max(0.0, (actual - start) / (end - start)))
-        values = {
-            k: before.get(k, 0.0) + fraction * (target[k] - before.get(k, 0.0)) for k in target
-        }
+    order = abs(end - start)
+    gap = abs(actual - end)
+    filled = order <= 1e-15 or gap <= max(1e-12, order * 0.01)
+    if not filled and rules is not None and price > 0:
+        filled = not rules.tradable(gap, price)
+    if filled:
+        # Exited components go to zero; the coins left belong to components still held.
+        live = {k: v for k, v in target.items() if v > 1e-12}
+        live_total = sum(live.values())
+        if live_total <= 1e-15:
+            return {k: 0.0 for k in target}
+        return {k: actual * live.get(k, 0.0) / live_total for k in target}
+    fraction = min(1.0, max(0.0, (actual - start) / (end - start)))
+    values = {
+        k: before.get(k, 0.0) + fraction * (target[k] - before.get(k, 0.0)) for k in target
+    }
     total = sum(values.values())
     if total <= 1e-15:
         return {k: actual / len(target) for k in target}

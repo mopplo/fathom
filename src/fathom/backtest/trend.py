@@ -127,7 +127,11 @@ def run_trend_backtest(
                     decision_qty = 0.0 if closed or new_qty <= 0 else new_qty
                     before = normalize_components(st["components"], held, strategy.lookbacks)
                     st["components"] = blend_components(
-                        before, dict(sig.meta["trend_target"]), decision_qty
+                        before,
+                        dict(sig.meta["trend_target"]),
+                        decision_qty,
+                        rules=rules,
+                        price=fill,
                     )
                     if sig.side == "sell":
                         round_trips.append(pnl)

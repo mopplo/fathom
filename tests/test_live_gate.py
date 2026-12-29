@@ -25,7 +25,7 @@ class _Result:
 
 class _Conn:
     def __init__(self):
-        path = Path(__file__).parents[1] / "docs" / "trend-validation-2026-12-29.json"
+        path = Path(__file__).parents[1] / "docs" / "trend-validation-2026-12-29-v4.json"
         saved = json.loads(path.read_text())[-1]
         from fathom.strategy.registry import version_for
 

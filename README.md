@@ -110,7 +110,7 @@ uv run fathom-backtest --strategy crypto_tsmom_daily --from 2017-08-17 --to 2026
   --public-data --validate --no-save
 ```
 
-The saved validation is in [docs/trend-validation-2026-12-29.json](docs/trend-validation-2026-12-29.json).
+The saved validation is in [docs/trend-validation-2026-12-29-v4.json](docs/trend-validation-2026-12-29-v4.json).
 
 **Micro-live defaults:** bankroll $200, max order $100, daily loss $20 (auto-halt), cumulative loss halt at 20%, max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first. Testnet order flow: `fathom-testnet-check` with local testnet keys.
 

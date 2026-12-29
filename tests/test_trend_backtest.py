@@ -48,6 +48,35 @@ def test_validation_reports_drawdown_against_starting_capital():
     assert stop_hit_rate([200.0, 190.0, 150.0], bankroll=200.0, stop=0.20, horizon=2) == 1.0
 
 
+def test_trade_count_stays_stable_as_costs_rise():
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    closes = [100.0]
+    for i in range(220):
+        wave = 0.012 if (i // 15) % 2 == 0 else -0.010
+        closes.append(closes[-1] * (1 + wave + (0.01 if i % 2 else -0.01)))
+    bars = [
+        Bar(start + timedelta(days=i), start + timedelta(days=i + 1), price, open=price)
+        for i, price in enumerate(closes)
+    ]
+    strategy = CryptoTsmomStrategy(["BTCUSDT"], lookbacks=[20, 30, 60], vol_target=0.05)
+    counts = []
+    for cost in (0.0, 3.0):
+        result = run_trend_backtest(
+            strategy,
+            {"BTCUSDT": bars},
+            start=start,
+            end=start + timedelta(days=len(bars)),
+            symbols=["BTCUSDT"],
+            bankroll_usd=10_000,
+            sleeve_usd=10_000,
+            fee_rate=0.001 * cost,
+            slippage_bps=5.0 * cost,
+        )
+        counts.append(len(result.fills))
+    assert counts[0] > 4
+    assert abs(counts[1] - counts[0]) <= max(2, counts[0] * 0.15)
+
+
 def test_backtest_skips_buys_below_the_exchange_minimum():
     start = datetime(2024, 1, 1, tzinfo=UTC)
     closes = [100.0, 101.0, 103.0, 106.0, 110.0, 90.0, 80.0]
