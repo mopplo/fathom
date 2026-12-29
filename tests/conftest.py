@@ -1,15 +1,35 @@
 from __future__ import annotations
 
 import time
+from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
 from fathom.exec import engine as engine_mod
+from fathom.exec import market_rules
 from fathom.exec.quotes import Quote
 
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_quotes: use the real quote provider")
+
+
+@pytest.fixture(autouse=True)
+def offline_market_rules(monkeypatch):
+    """Serve fixed Binance spot filters; CI runners cannot reach api.binance.com."""
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("tests must not fetch Binance exchange rules over the network")
+
+    rules = {
+        symbol: market_rules.MarketRules(
+            step=Decimal(step), min_qty=Decimal(step), min_notional=Decimal("5")
+        )
+        for symbol, step in (("BTCUSDT", "0.00001"), ("ETHUSDT", "0.0001"))
+    }
+    monkeypatch.setattr(market_rules, "_CACHE", rules)
+    monkeypatch.setattr(market_rules, "httpx", SimpleNamespace(Client=no_network))
 
 
 @pytest.fixture(autouse=True)
