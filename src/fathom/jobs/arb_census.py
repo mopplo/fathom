@@ -238,6 +238,8 @@ def fetch_neg_risk_events(settings: Settings, client: httpx.Client) -> list[dict
                 "closed": "false",
             },
         )
+        if resp.status_code == 422:
+            break
         resp.raise_for_status()
         payload = resp.json()
         page = payload if isinstance(payload, list) else []

@@ -1,4 +1,5 @@
-from fathom.jobs.arb_census import _slim_event, evaluate_event, scan_events
+from fathom.core.config import Settings
+from fathom.jobs.arb_census import _slim_event, evaluate_event, fetch_neg_risk_events, scan_events
 
 
 def _market(market_id: str, yes: str, no: str, *, closed: bool = False) -> dict:
@@ -93,6 +94,42 @@ def test_slim_event_drops_bulky_fields_and_keeps_basket_inputs():
     assert "description" not in slim
     assert "image" not in slim["markets"][0]
     assert slim["markets"][0]["bestAsk"] == 0.4
+
+
+class _Resp:
+    def __init__(self, status_code: int, payload):
+        self.status_code = status_code
+        self._payload = payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(self.status_code)
+
+    def json(self):
+        return self._payload
+
+
+class _Client:
+    def get(self, url, params):
+        if params["offset"] == 0:
+            page = [{"id": f"skip-{i}", "negRisk": False, "markets": []} for i in range(49)]
+            page.append(
+                {
+                    "id": "keep",
+                    "negRisk": True,
+                    "negRiskAugmented": False,
+                    "description": "drop",
+                    "markets": [{"conditionId": "a", "bestAsk": 0.4}],
+                }
+            )
+            return _Resp(200, page)
+        return _Resp(422, {"error": "offset"})
+
+
+def test_event_fetch_keeps_neg_risk_rows_and_stops_at_gamma_offset_limit():
+    events = fetch_neg_risk_events(Settings(), _Client())
+    assert [event["id"] for event in events] == ["keep"]
+    assert "description" not in events[0]
 
 
 def test_scan_uses_reads_only_and_does_not_place_orders():
