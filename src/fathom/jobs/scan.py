@@ -64,6 +64,13 @@ def _price_context(conn: Any, settings: Settings) -> PriceContext:
         return PriceContext()
 
 
+def record_triage_usage(budget: Any, *, cost: float, skipped: bool) -> None:
+    """Skipped triage never called a model, so it must not consume the daily call count."""
+    if skipped:
+        return
+    budget.record(cost)
+
+
 def prioritize_markets(markets: list[Any], now: datetime) -> list[Any]:
     """Put markets ending within seven days first, preserving volume order within groups."""
 
@@ -229,7 +236,13 @@ def run(
                                     worth, triage_cost = research.triage_worth_estimating(
                                         candidate
                                     )
-                                    budget.record(triage_cost)
+                                    record_triage_usage(
+                                        budget,
+                                        cost=triage_cost,
+                                        skipped=bool(research._skip_triage())
+                                        if hasattr(research, "_skip_triage")
+                                        else triage_cost == 0.0,
+                                    )
                                     if not worth:
                                         continue
 
@@ -380,9 +393,11 @@ def run(
                                         logger.exception(
                                             "notify failed for decision %s", decision_id
                                         )
+                            conn.commit()
                         except Exception:
                             detail["market_errors"] += 1
                             logger.exception("skip market %s", market.market_id)
+                            conn.rollback()
                             continue
 
                     pruned = repos.prune_snapshots(conn, settings.snapshot_retention_days)

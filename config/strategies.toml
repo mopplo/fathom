@@ -47,14 +47,14 @@ max_drawdown_pct = 10
 [crypto_tsmom_daily]
 lane = "CRYPTO"
 cadence_seconds = 86400
-sleeve_usd = 50
+sleeve_usd = 100
 control = "crypto_tsmom_daily"
 
 [crypto_tsmom_daily.params]
 lookbacks = [20, 30, 60]
 vol_window = 20
 vol_target = 0.01
-execution = "next_open_direction_changes_v2"
+execution = "next_open_direction_changes_v3"
 
 [crypto_tsmom_daily.promotion]
 min_samples = 20

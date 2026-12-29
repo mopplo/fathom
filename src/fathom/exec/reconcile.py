@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import psycopg
@@ -256,6 +259,43 @@ def compare_account(
     return issues
 
 
+_FETCH_FAILURES: dict[str, datetime] = {}
+_FETCH_ALERTED: set[str] = set()
+FETCH_ALERT_AFTER = timedelta(minutes=15)
+
+
+def _retry_read(call: Callable[[], Any]) -> Any:
+    delay = 0.2
+    last: Exception | None = None
+    for attempt in range(3):
+        try:
+            return call()
+        except Exception as exc:  # noqa: BLE001 — retried reads only
+            last = exc
+            if attempt == 2:
+                break
+            time.sleep(delay)
+            delay *= 2
+    assert last is not None
+    raise last
+
+
+def _pause_for_fetch(
+    strategy: str, adapter: BinanceLiveAdapter, error: Exception
+) -> ReconcileResult:
+    now = datetime.now(UTC)
+    started = _FETCH_FAILURES.setdefault(strategy, now)
+    if now - started >= FETCH_ALERT_AFTER and strategy not in _FETCH_ALERTED:
+        from fathom.exec.safety import alert
+
+        alert(
+            adapter.settings,
+            f"Fathom paused {strategy}: exchange reads failed for 15 minutes.",
+        )
+        _FETCH_ALERTED.add(strategy)
+    return ReconcileResult(False, "fetch_failed", {"error": str(error)})
+
+
 def reconcile_live_crypto(
     conn: psycopg.Connection,
     *,
@@ -289,9 +329,9 @@ def reconcile_live_crypto(
         )
 
     try:
-        open_orders = adapter.fetch_open_orders()
+        open_orders = _retry_read(adapter.fetch_open_orders)
     except Exception as exc:  # noqa: BLE001
-        return fail("fetch_failed", {"error": str(exc)}, halt_reason=f"reconcile_fetch:{exc}")
+        return _pause_for_fetch(strategy, adapter, exc)
 
     pending = repos.count_exec_orders(
         conn, strategy=strategy, mode="live", statuses=("pending", "submitted", "unknown")
@@ -305,7 +345,7 @@ def reconcile_live_crypto(
         )
 
     try:
-        balances = adapter.fetch_balances()
+        balances = _retry_read(adapter.fetch_balances)
         orders = list(
             conn.execute(
                 """
@@ -360,7 +400,9 @@ def reconcile_live_crypto(
         symbols.update(str(o["symbol_or_market"]) for o in orders)
         symbols.update(str(p["symbol_or_market"]) for p in positions)
         since_ms = int(baseline_row["created_at"].timestamp() * 1000)
-        trades = {s: adapter.fetch_trades(s, since_ms) for s in sorted(symbols)}
+        trades = {
+            s: _retry_read(lambda s=s: adapter.fetch_trades(s, since_ms)) for s in sorted(symbols)
+        }
         issues = compare_account(
             baseline=baseline,
             balances=balances,
@@ -371,7 +413,10 @@ def reconcile_live_crypto(
         )
     except Exception as exc:  # noqa: BLE001
         conn.rollback()
-        return fail("fetch_failed", {"error": str(exc)}, halt_reason=f"reconcile_fetch:{exc}")
+        return _pause_for_fetch(strategy, adapter, exc)
+
+    _FETCH_FAILURES.pop(strategy, None)
+    _FETCH_ALERTED.discard(strategy)
 
     if issues:
         return fail(

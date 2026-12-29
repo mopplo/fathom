@@ -13,6 +13,7 @@ logger = logging.getLogger("fathom.periodic")
 INTERVALS = {
     "scan": timedelta(hours=2),
     "history": timedelta(minutes=15),
+    "settle": timedelta(hours=1),
 }
 RETRY_AFTER_FAILURE = timedelta(minutes=10)
 
@@ -27,6 +28,12 @@ def run_scan() -> int:
     from fathom.jobs import scan
 
     return scan.run()
+
+
+def run_settle() -> int:
+    from fathom.jobs import settle
+
+    return settle.run()
 
 
 def run_history() -> int:

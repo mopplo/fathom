@@ -83,8 +83,8 @@ class ExecutionEngine:
                     if lane == "CRYPTO"
                     else self.settings.pred_edge_max_notional_usd
                 ),
-                bankroll_usd=(100.0 if lane == "CRYPTO" else self.settings.bankroll_usd),
-                daily_loss_limit_usd=5.0 if lane == "CRYPTO" else 25.0,
+                bankroll_usd=(200.0 if lane == "CRYPTO" else self.settings.bankroll_usd),
+                daily_loss_limit_usd=20.0 if lane == "CRYPTO" else 25.0,
                 symbol_whitelist=(
                     ",".join(self.settings.paper_symbol_list) if lane == "CRYPTO" else ""
                 ),

@@ -189,9 +189,9 @@ def test_book_partial_fill_updates_position_with_filled_qty(monkeypatch):
     )
     assert result["status"] == "partial"
     assert result["fill_model"] == "book"
-    assert result["qty"] == pytest.approx(0.4)
+    assert result["qty"] == pytest.approx(0.4 * (1 - 0.001))
     pos = fake.positions[("cex_ma_paper", "BTCUSDT", "paper")]
-    assert pos["qty"] == pytest.approx(0.4)
+    assert pos["qty"] == pytest.approx(0.4 * (1 - 0.001))
     assert fake.orders[-1]["status"] == "partial"
     assert fake.orders[-1]["quote_snapshot"]["model"] == "book"
 

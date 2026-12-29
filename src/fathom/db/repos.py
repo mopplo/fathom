@@ -276,7 +276,7 @@ def finish_job_run(
         """
         UPDATE job_runs
         SET status = %(status)s,
-            finished_at = NOW(),
+            finished_at = clock_timestamp(),
             detail = %(detail)s::jsonb,
             error = %(error)s
         WHERE id = %(id)s
@@ -1455,7 +1455,7 @@ def settle_pred_exec_positions(
         fill_id = f"settle:{pos['strategy']}:{market_id}"
         try:
             conn.execute("SAVEPOINT fathom_settle_fill")
-            conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO exec_fills (
                   order_id, price, qty, fee_usd, slippage_usd, mode, venue_fill_id,
@@ -1467,6 +1467,7 @@ def settle_pred_exec_positions(
                 WHERE NOT EXISTS (
                   SELECT 1 FROM exec_fills WHERE venue_fill_id = %(fill_id)s
                 )
+                RETURNING id
                 """,
                 {
                     "price": settle_price,
@@ -1477,12 +1478,21 @@ def settle_pred_exec_positions(
                     "symbol": market_id,
                 },
             )
+            wrote = inserted.fetchone()
             conn.execute("RELEASE SAVEPOINT fathom_settle_fill")
         except Exception:
             try:
                 conn.execute("ROLLBACK TO SAVEPOINT fathom_settle_fill")
             except Exception:
                 conn.rollback()
+            raise
+        if wrote is None:
+            existing = conn.execute(
+                "SELECT 1 FROM exec_fills WHERE venue_fill_id = %s",
+                (fill_id,),
+            ).fetchone()
+            if existing is None:
+                raise RuntimeError(f"settlement fill was not recorded for {market_id}")
         upsert_exec_position(
             conn,
             strategy=pos["strategy"],

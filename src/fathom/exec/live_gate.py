@@ -94,17 +94,25 @@ def paper_metrics(
         side = str(f["side"])
         qty = float(f["qty"])
         held = holdings.get(symbol, 0.0)
+        price = _num(f.get("price"))
         if side == "buy":
             holdings[symbol] = held + qty
         elif side == "sell" and held > 0:
             left = held - qty
-            if left <= max(1e-10, held * 1e-8):
+            flat = left <= max(1e-10, held * 1e-8)
+            if not flat and price > 0:
+                try:
+                    from fathom.exec.market_rules import rules_for
+
+                    flat = not rules_for(symbol).tradable(max(left, 0.0), price)
+                except Exception:
+                    flat = False
+            if flat:
                 closed += 1
                 holdings[symbol] = 0.0
             else:
                 holdings[symbol] = left
         opening = _num(f.get("open"))
-        price = _num(f.get("price"))
         if opening > 0 and price > 0 and side in ("buy", "sell"):
             expected, _, _ = apply_fill_costs(
                 side=side,  # type: ignore[arg-type]

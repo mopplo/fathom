@@ -48,9 +48,9 @@ def _intent(**kwargs) -> OrderIntent:
         venue="cex_spot",
         symbol_or_market="BTCUSDT",
         side="buy",
-        qty=0.01,
+        qty=0.1,
         limit_price=100.0,
-        notional_usd=1.0,
+        notional_usd=10.0,
         mode="live",
         client_order_id="a" * 40,
         signal_key="k",
@@ -107,9 +107,9 @@ def test_buy_base_fee_net_qty():
     )
     ex = _FakeEx(fee={"cost": 0.00001, "currency": "BTC"})
     ad = BinanceLiveAdapter(settings, exchange=ex)
-    result = ad.place(_intent(qty=0.01))
+    result = ad.place(_intent(qty=0.1))
     assert result.status == "filled"
-    assert result.qty == 0.01 - 0.00001
+    assert result.qty == 0.1 - 0.00001
     assert result.fee_usd == 0.00001 * 100.0
 
 
@@ -119,14 +119,16 @@ def test_sell_rejected_when_balance_is_insufficient():
     )
     ex = _FakeEx(free_btc=0.004)
     ad = BinanceLiveAdapter(settings, exchange=ex)
-    result = ad.place(_intent(side="sell", qty=0.01))
+    result = ad.place(_intent(side="sell", qty=0.1))
     assert result.status == "rejected"
     assert result.reject_reason == "insufficient_balance"
     assert ex.orders == []
 
 
 def test_live_order_is_bounded_ioc_limit():
-    settings = Settings.model_validate({"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"})
+    settings = Settings.model_validate(
+        {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s", "EXEC_LIVE_MAX_ORDER_USD": 10}
+    )
     ex = _FakeEx()
     calls = []
     original = ex.create_order
@@ -150,7 +152,7 @@ def test_zero_fill_is_not_recorded_as_filled():
     settings = Settings.model_validate({"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"})
     ex = _FakeEx()
     ex.create_order = lambda *a: {  # type: ignore[method-assign]
-        "id": "1", "status": "expired", "filled": 0, "amount": 0.01
+        "id": "1", "status": "expired", "filled": 0, "amount": 0.1
     }
     result = BinanceLiveAdapter(settings, exchange=ex).place(_intent())
     assert result.status == "rejected"
@@ -174,8 +176,8 @@ def test_timeout_queries_client_order_and_recovers_fill():
             "clientOrderId": "a" * 36,
             "status": "closed",
             "side": "buy",
-            "amount": 0.01,
-            "filled": 0.01,
+            "amount": 0.1,
+            "filled": 0.1,
             "average": 100.0,
             "fee": {"cost": 0.001, "currency": "USDT"},
         }
@@ -202,6 +204,19 @@ def test_timeout_without_confirmation_remains_unknown():
     assert result.status == "unknown"
 
 
+def test_live_rejects_order_below_minimum_notional():
+    settings = Settings.model_validate(
+        {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s", "BINANCE_TESTNET": True}
+    )
+    ex = _FakeEx()
+    result = BinanceLiveAdapter(settings, exchange=ex).place(
+        _intent(qty=0.000101, limit_price=48_910.0, notional_usd=4.94)
+    )
+    assert result.status == "rejected"
+    assert result.reject_reason == "below_min_notional"
+    assert ex.orders == []
+
+
 def test_qty_below_precision_rejected():
     settings = Settings.model_validate(
         {"BINANCE_API_KEY": "k", "BINANCE_API_SECRET": "s"}
@@ -213,6 +228,6 @@ def test_qty_below_precision_rejected():
 
     ex.amount_to_precision = zero_precision  # type: ignore[method-assign]
     ad = BinanceLiveAdapter(settings, exchange=ex)
-    result = ad.place(_intent(side="sell", qty=0.01))
+    result = ad.place(_intent(side="sell", qty=0.1))
     assert result.status == "rejected"
     assert result.reject_reason == "qty_below_precision"

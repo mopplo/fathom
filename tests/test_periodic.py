@@ -35,7 +35,7 @@ class FakeConn:
         self.closed = True
 
 
-@pytest.mark.parametrize("job", ["scan", "history"])
+@pytest.mark.parametrize("job", ["scan", "history", "settle"])
 @pytest.mark.parametrize(
     ("conn_args", "force", "expected"),
     [

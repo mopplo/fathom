@@ -96,7 +96,7 @@ Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`, `TEL
 
 | Strategy | Behavior |
 |----------|----------|
-| `crypto_tsmom_daily` | Equal-weight 20-, 30- and 60-day trend signals for BTC and ETH. Runs once per day after 00:01 UTC and trades only when a component changes direction. Daily volatility target is 1%. Paper orders are capped at $50; live orders at $10. |
+| `crypto_tsmom_daily` | Equal-weight 20-, 30- and 60-day trend signals for BTC and ETH. Runs once per day after 00:01 UTC and trades only when a component changes direction. Daily volatility target is 1%. Paper capital is $200, with a $100 order cap and a $20 daily loss limit. |
 | `cex_ma` | Legacy moving-average strategy; only closes existing positions. |
 | `pred_edge` | Paper-only Polymarket research using prompt v0.3.0 and a fixed model. GDELT news falls back to Google News RSS. Forecasts without news are stored separately. Stops if the first 100 settled markets do not beat the market price. |
 | CHAIN | DexScreener research only; no execution. |
@@ -106,13 +106,13 @@ Paper orders fill against the current order book. Quotes older than 30 seconds a
 Validate the trend strategy:
 
 ```bash
-uv run fathom-backtest --strategy crypto_tsmom_daily --from 2017-08-17 --to 2026-12-28 \
+uv run fathom-backtest --strategy crypto_tsmom_daily --from 2017-08-17 --to 2026-12-29 \
   --public-data --validate --no-save
 ```
 
-The saved validation is in [docs/trend-validation-2026-12-28.json](docs/trend-validation-2026-12-28.json).
+The saved validation is in [docs/trend-validation-2026-12-29.json](docs/trend-validation-2026-12-29.json).
 
-**Micro-live defaults:** bankroll $100, max order $10 (lower `max_order_usd` in DB before going live), daily loss $5 (auto-halt), max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first.
+**Micro-live defaults:** bankroll $200, max order $100, daily loss $20 (auto-halt), cumulative loss halt at 20%, max 3 positions, whitelist `BTCUSDT,ETHUSDT`. Prefer `BINANCE_TESTNET=1` for at least 7 days first. Testnet order flow: `fathom-testnet-check` with local testnet keys.
 
 ### Live / always-on runner (Fly or Oracle)
 

@@ -7,6 +7,7 @@ from typing import Any
 
 from fathom.backtest.report import build_report, max_drawdown, sharpe_ratio
 from fathom.exec.costs import apply_fill_costs
+from fathom.exec.market_rules import rules_for
 from fathom.exec.strategies.tsmom import CryptoTsmomStrategy, blend_components, normalize_components
 from fathom.ledger.positions import FillLot
 from fathom.strategy.marketdata import Bar
@@ -83,12 +84,14 @@ def run_trend_backtest(
             held = float(st["qty"])
             if s not in bench:
                 bench[s] = alloc * (1.0 - fee_rate) / (bar.open * (1 + slippage_bps / 10_000))
+            rules = rules_for(s)
             sig = strategy.signal(
                 s,
                 history,
                 {"qty": held, "trend_components": st["components"]},
                 sleeve_usd=sleeve_usd,
                 now=day,
+                rules=rules,
             )
             if sig is not None:
                 fill, _, _ = apply_fill_costs(
@@ -100,31 +103,39 @@ def run_trend_backtest(
                 )
                 if sig.side == "buy":
                     qty = float(sig.notional_usd or 0.0) / fill
-                    affordable = max(0.0, cash) / (fill * (1.0 + fee_rate))
-                    qty = min(qty, affordable)
+                    affordable = max(0.0, cash) / fill
+                    qty = rules.floor_qty(min(qty, affordable))
                 else:
-                    qty = min(held, float(sig.qty or 0.0))
-                if qty > 1e-15:
+                    qty = rules.floor_qty(min(held, float(sig.qty or 0.0)))
+                if qty > 1e-15 and rules.tradable(qty, fill):
                     fee = fill * qty * fee_rate
                     if sig.side == "buy":
-                        new_qty = held + qty
-                        st["avg"] = (held * float(st["avg"]) + qty * fill) / new_qty
+                        received = qty * (1.0 - fee_rate)
+                        new_qty = held + received
+                        st["avg"] = (held * float(st["avg"]) + received * fill) / new_qty
                         pnl = -fee
-                        cash -= fill * qty + fee
+                        cash -= fill * qty
                     else:
                         new_qty = max(0.0, held - qty)
                         pnl = (fill - float(st["avg"])) * qty - fee
                         cash += fill * qty - fee
                     st["qty"] = new_qty
                     st["realized"] = float(st["realized"]) + pnl
+                    closed = sig.side == "sell" and (
+                        new_qty <= 1e-12 or not rules.tradable(new_qty, fill)
+                    )
+                    decision_qty = 0.0 if closed or new_qty <= 0 else new_qty
                     before = normalize_components(st["components"], held, strategy.lookbacks)
                     st["components"] = blend_components(
-                        before, dict(sig.meta["trend_target"]), new_qty
+                        before, dict(sig.meta["trend_target"]), decision_qty
                     )
                     if sig.side == "sell":
                         round_trips.append(pnl)
-                        if new_qty <= 1e-12:
+                        if closed:
                             result.closes += 1
+                            # Dust stays in equity, but the next signal treats the symbol as flat.
+                            if new_qty > 0:
+                                st["components"] = {str(lb): 0.0 for lb in strategy.lookbacks}
                     result.fills.append(
                         FillLot(
                             strategy=strategy.name,
@@ -168,6 +179,31 @@ def run_trend_backtest(
     return result
 
 
+def capital_drawdown(equity: list[float], bankroll: float) -> float:
+    """Largest drop below the starting capital, as a fraction of that capital."""
+    if bankroll <= 0 or not equity:
+        return 0.0
+    trough = min(equity)
+    return max(0.0, (bankroll - trough) / bankroll)
+
+
+def stop_hit_rate(
+    equity: list[float], *, bankroll: float, stop: float, horizon: int = 365
+) -> float:
+    """Share of historical start dates that lose `stop` of starting capital within a year."""
+    if bankroll <= 0 or len(equity) <= horizon:
+        return 0.0
+    hits = 0
+    windows = 0
+    limit = -stop * bankroll
+    for start in range(0, len(equity) - horizon, 5):
+        windows += 1
+        base = equity[start]
+        if any(equity[i] - base <= limit for i in range(start + 1, start + horizon + 1)):
+            hits += 1
+    return hits / windows if windows else 0.0
+
+
 def validate_trend(
     strategy_factory: Any,
     bars: dict[str, list[Bar]],
@@ -198,6 +234,11 @@ def validate_trend(
         d = r.report.as_dict()
         d["full_closes"] = r.closes
         d["symbol_pnl"] = r.symbol_pnl
+        bankroll = sleeve_usd * max(1, len(r.symbol_pnl))
+        curve = [bankroll, *r.equity]
+        d["capital_drawdown"] = capital_drawdown(curve, bankroll)
+        d["stop_hit_rate_1y"] = stop_hit_rate(curve, bankroll=bankroll, stop=0.20)
+        d["drawdown_basis"] = "equity_peak"
         return d
 
     full = run(symbols, start, end)

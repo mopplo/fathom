@@ -73,7 +73,8 @@ def run_once(
                                     lane=lane,
                                     mode="paper",
                                     max_order_usd=settings.exec_live_max_order_usd,
-                                    bankroll_usd=100.0,
+                                    bankroll_usd=200.0,
+                                    daily_loss_limit_usd=20.0,
                                     symbol_whitelist=",".join(settings.paper_symbol_list),
                                 )
                             else:
@@ -92,7 +93,8 @@ def run_once(
                                 if not rec.ok:
                                     detail["strategies"][alias] = {
                                         "error": f"reconcile:{rec.reason}",
-                                        "retry": rec.reason == "unresolved_live_order",
+                                        "retry": rec.reason
+                                        in {"unresolved_live_order", "fetch_failed"},
                                     }
                                     continue
                                 try:
@@ -150,6 +152,9 @@ def run_once(
                                     "error": f"paper_reset:{reset['reason']}",
                                     "retry": True,
                                 }
+                                continue
+                            if reset.get("deferred"):
+                                detail["strategies"][alias] = {"skipped": "epoch_wait"}
                                 continue
                         daily_now = datetime.now(UTC)
                         daily_mode = "live" if live else "paper"
@@ -316,7 +321,7 @@ class PeriodicRunner:
         self._recategorized = False
 
     def _work(self) -> None:
-        from fathom.jobs.periodic import run_history, run_periodic, run_scan
+        from fathom.jobs.periodic import run_history, run_periodic, run_scan, run_settle
 
         settings = get_settings()
         if not self._recategorized:
@@ -331,7 +336,7 @@ class PeriodicRunner:
             except Exception:
                 logger.exception("category backfill failed (isolated)")
                 self._recategorized = True
-        jobs = [("history", run_history)]
+        jobs = [("history", run_history), ("settle", run_settle)]
         if settings.opencode_api_key:
             jobs.append(("scan", run_scan))
         elif not self._warned_missing_key:

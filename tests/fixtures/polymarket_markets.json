@@ -12,6 +12,7 @@
     "bestAsk": 0.43,
     "clobTokenIds": "[\"token-yes\"]",
     "closed": false,
+    "feesEnabled": false,
     "outcomes": "[\"Yes\", \"No\"]",
     "description": "Resolves Yes if the stated event happens."
   },
@@ -28,6 +29,7 @@
     "bestAsk": 0.06,
     "clobTokenIds": "[\"token-yes-2\"]",
     "closed": false,
+    "feesEnabled": false,
     "outcomes": "[\"Yes\", \"No\"]",
     "description": "Resolves Yes if the stated event happens."
   },
@@ -60,6 +62,7 @@
     "bestAsk": 0.56,
     "clobTokenIds": "[\"token-yes-4\"]",
     "closed": false,
+    "feesEnabled": false,
     "outcomes": "[\"Yes\", \"No\"]",
     "description": "Resolves Yes if the stated event happens."
   }

@@ -31,6 +31,7 @@ primary_region = "nrt"
   MIN_LIQUIDITY = "2000"
   MIN_VOLUME_24H = "1000"
   FORECAST_COOLDOWN_HOURS = "24"
+  LLM_MAX_ESTIMATES_PER_RUN = "4"
 
 [processes]
   app = "sh -c 'exec fathom-exec $EXEC_ARGS'"

@@ -9,7 +9,7 @@ from fathom.core.config import Settings
 
 logger = logging.getLogger("fathom.exec.safety")
 
-CUMULATIVE_LOSS_LIMIT = 0.15
+CUMULATIVE_LOSS_LIMIT = 0.20
 
 
 def alert(settings: Settings, text: str) -> None:
@@ -69,7 +69,7 @@ def check_cumulative_loss(
     prices: dict[str, float] | None = None,
     position_rows: list[dict[str, Any]] | None = None,
 ) -> bool:
-    """Halt live trading when realized plus unrealized loss reaches 15% of capital."""
+    """Halt live trading when realized plus unrealized loss reaches 20% of capital."""
     controls = store.get_exec_controls(conn, strategy)
     if not controls:
         return False

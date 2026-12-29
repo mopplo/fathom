@@ -53,13 +53,17 @@ def test_crypto_fills_at_current_book_not_previous_close():
     result = engine.process_signal(_crypto())
     assert result["status"] == "filled"
     assert result["price"] == 48325
-    assert result["qty"] * result["price"] == pytest.approx(10)
+    assert result["qty"] == pytest.approx(0.00020 * (1 - 0.001))
     snap = fake.orders[-1]["quote_snapshot"]
     assert snap["quote"]["source"] == "binance_depth"
     assert snap["signal_price"] == 49306.84
     assert snap["quote"]["age_s"] < 30
 
-    sold = engine.process_signal(_crypto("sell", "k2"))
+    from dataclasses import replace
+
+    held = fake.positions[("crypto_tsmom_daily", "BTCUSDT", "paper")]["qty"]
+    sell = replace(_crypto("sell", "k2"), qty=held, notional_usd=held * 49306.84)
+    sold = engine.process_signal(sell)
     assert sold["status"] == "filled"
     assert sold["price"] == pytest.approx(48324)
 

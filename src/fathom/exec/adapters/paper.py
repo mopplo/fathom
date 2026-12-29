@@ -55,6 +55,19 @@ class PaperAdapter:
         )
 
         qty = intent.qty
+        intent_qty = intent.qty
+        rules = None
+        if not pred:
+            from fathom.exec.market_rules import MarketRulesError, rules_for
+
+            try:
+                rules = rules_for(intent.symbol_or_market)
+            except MarketRulesError:
+                return OrderResult(status="rejected", reject_reason="rules_unavailable")
+            qty = rules.floor_qty(qty)
+            if qty <= 0:
+                return OrderResult(status="rejected", reject_reason="qty_below_precision")
+            intent_qty = qty
         if intent.side == "buy":
             # Keep the dollar cost within the requested notional when walking deeper levels.
             remaining = qty
@@ -95,7 +108,21 @@ class PaperAdapter:
                 raw={"quote_snapshot": snapshot},
             )
 
+        filled_qty = sim.qty
         fee = sim.fee_usd
+        if rules is not None:
+            filled_qty = rules.floor_qty(sim.qty)
+            if not rules.tradable(filled_qty, sim.price):
+                return OrderResult(
+                    status="rejected",
+                    reject_reason="below_min_notional",
+                    fill_model=sim.fill_model,
+                    raw={"quote_snapshot": snapshot},
+                )
+            fee = sim.price * filled_qty * fee_rate
+            if intent.side == "buy":
+                # Match Binance spot: the buy fee is taken from the coin received.
+                filled_qty = filled_qty * (1.0 - fee_rate)
         if pred:
             fee = 0.0
             remaining = sim.qty
@@ -110,11 +137,11 @@ class PaperAdapter:
         best = float(quote["best_ask"] if intent.side == "buy" else quote["best_bid"])
         mid = (float(quote["best_ask"]) + float(quote["best_bid"])) / 2.0
         status = sim.status
-        if intent.side == "buy" and sim.qty < intent.qty - max(1e-12, intent.qty * 1e-9):
+        if intent.side == "buy" and sim.qty < intent_qty - max(1e-12, intent_qty * 1e-9):
             spent = sim.price * sim.qty
             if spent < intent.notional_usd * (1 - 1e-6):
                 status = "partial"
-        sim = replace(sim, slippage_usd=abs(sim.price - mid) * sim.qty)
+        sim = replace(sim, qty=filled_qty, slippage_usd=abs(sim.price - mid) * filled_qty)
         snapshot["best_price"] = best
         return OrderResult(
             status=status,
