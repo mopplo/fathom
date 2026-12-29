@@ -44,7 +44,7 @@ class Settings(BaseSettings):
     opencode_decision_model: str = Field(default="jev-1.14", alias="OPENCODE_DECISION_MODEL")
     opencode_chat_model: str = Field(default="kimi-k3", alias="OPENCODE_CHAT_MODEL")
     llm_daily_budget_usd: float = Field(default=2.0, alias="LLM_DAILY_BUDGET_USD")
-    llm_max_estimates_per_run: int = Field(default=5, alias="LLM_MAX_ESTIMATES_PER_RUN")
+    llm_max_estimates_per_run: int = Field(default=4, alias="LLM_MAX_ESTIMATES_PER_RUN")
     llm_user_agent: str = Field(default="fathom-research/0.1", alias="LLM_USER_AGENT")
     # Skip OpenCode systemone triage (always estimate). Auto-on for OpenRouter.
     llm_skip_triage: bool = Field(default=False, alias="LLM_SKIP_TRIAGE")
@@ -102,7 +102,7 @@ class Settings(BaseSettings):
     exec_live_enabled: bool = Field(default=False, alias="EXEC_LIVE_ENABLED")
     exec_live_min_paper_days: int = Field(default=30, alias="EXEC_LIVE_MIN_PAPER_DAYS")
     exec_live_min_closed_trades: int = Field(default=5, alias="EXEC_LIVE_MIN_CLOSED_TRADES")
-    exec_live_max_order_usd: float = Field(default=10.0, alias="EXEC_LIVE_MAX_ORDER_USD")
+    exec_live_max_order_usd: float = Field(default=100.0, alias="EXEC_LIVE_MAX_ORDER_USD")
     exec_live_tick_seconds: int = Field(default=60, alias="EXEC_LIVE_TICK_SECONDS")
 
     binance_api_key: str = Field(default="", alias="BINANCE_API_KEY")

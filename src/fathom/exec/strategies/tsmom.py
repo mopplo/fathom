@@ -6,6 +6,7 @@ from typing import Any
 
 from fathom.adapters.cex_spot import CexSpotAdapter
 from fathom.core.config import Settings
+from fathom.exec.market_rules import rules_for
 from fathom.exec.types import Signal
 from fathom.strategy.clock import SystemClock
 from fathom.strategy.context import StrategyContext
@@ -60,19 +61,31 @@ def blend_components(
     before: dict[str, float],
     target: dict[str, float],
     actual: float,
+    *,
+    rules: Any = None,
+    price: float = 0.0,
 ) -> dict[str, float]:
-    """Component state after a full or partial fill."""
+    """Component state after a fill. An order short by dust or at most 1% counts as done."""
     if actual <= 1e-12:
         return {k: 0.0 for k in target}
     start = sum(before.values())
     end = sum(target.values())
-    if abs(end - start) <= 1e-15:
-        values = dict(target)
-    else:
-        fraction = min(1.0, max(0.0, (actual - start) / (end - start)))
-        values = {
-            k: before.get(k, 0.0) + fraction * (target[k] - before.get(k, 0.0)) for k in target
-        }
+    order = abs(end - start)
+    gap = abs(actual - end)
+    filled = order <= 1e-15 or gap <= max(1e-12, order * 0.01)
+    if not filled and rules is not None and price > 0:
+        filled = not rules.tradable(gap, price)
+    if filled:
+        # Exited components go to zero; the coins left belong to components still held.
+        live = {k: v for k, v in target.items() if v > 1e-12}
+        live_total = sum(live.values())
+        if live_total <= 1e-15:
+            return {k: 0.0 for k in target}
+        return {k: actual * live.get(k, 0.0) / live_total for k in target}
+    fraction = min(1.0, max(0.0, (actual - start) / (end - start)))
+    values = {
+        k: before.get(k, 0.0) + fraction * (target[k] - before.get(k, 0.0)) for k in target
+    }
     total = sum(values.values())
     if total <= 1e-15:
         return {k: actual / len(target) for k in target}
@@ -177,22 +190,35 @@ class CryptoTsmomStrategy:
         sleeve_usd: float,
         now: datetime,
         strategy_version: str = "",
+        rules: Any = None,
     ) -> Signal | None:
         pos = position or {}
         held = float(pos.get("qty") or 0.0)
-        before = normalize_components(pos.get("trend_components"), held, self.lookbacks)
+        price = float(closes[-1]) if closes else 0.0
+        # Unsellable dust stays on the ledger for reconciliation, but it is not a position.
+        decision_qty = held
+        if rules is not None and held > 0 and price > 0 and not rules.tradable(held, price):
+            decision_qty = 0.0
+        before = normalize_components(pos.get("trend_components"), decision_qty, self.lookbacks)
         target = self.decide(closes, before, sleeve_usd)
         if target is None:
             return None
-        price = float(closes[-1])
         target_qty = sum(target.values())
-        delta = target_qty - held
-        if abs(delta) <= max(1e-12, held * 1e-9):
+        delta = target_qty - decision_qty
+        if abs(delta) <= max(1e-12, decision_qty * 1e-9):
             return None
         side = "buy" if delta > 0 else "sell"
         qty = abs(delta)
         if side == "sell" and target_qty <= 1e-12:
             qty = held
+        if rules is not None:
+            send_qty = rules.floor_qty(qty if side == "buy" else min(qty, held))
+            if not rules.tradable(send_qty, price):
+                return None
+            if side == "buy":
+                qty = send_qty
+            elif target_qty > 1e-12:
+                qty = send_qty
         day = now.astimezone(UTC).date().isoformat()
         return Signal(
             strategy=self.name,
@@ -236,6 +262,7 @@ def collect_tsmom_signals(
         out: list[Signal] = []
         limit = max(strategy.lookback, strategy.vol_window) + 5
         for symbol in strategy.symbols:
+            rules = rules_for(symbol)
             if owns:
                 rows = ad.get_klines(symbol, interval="1d", limit=limit + 1)
                 closed = [
@@ -256,6 +283,7 @@ def collect_tsmom_signals(
                 sleeve_usd=sleeve,
                 now=now,
                 strategy_version=version,
+                rules=rules,
             )
             if sig is not None:
                 out.append(sig)

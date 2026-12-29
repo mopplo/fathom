@@ -308,6 +308,14 @@ class BinanceLiveAdapter:
             qty = float(ex.amount_to_precision(market, qty))
             if qty <= 0:
                 return OrderResult(status="rejected", reject_reason="qty_below_precision")
+            from fathom.exec.market_rules import MarketRulesError, rules_for
+
+            try:
+                rules = rules_for(intent.symbol_or_market)
+            except MarketRulesError:
+                return OrderResult(status="rejected", reject_reason="rules_unavailable")
+            if not rules.tradable(qty, limit):
+                return OrderResult(status="rejected", reject_reason="below_min_notional")
             if intent.side == "buy" and float(free.get(quote) or 0.0) + 1e-9 < qty * limit:
                 return OrderResult(status="rejected", reject_reason="insufficient_balance")
         except Exception as exc:  # noqa: BLE001 — nothing has been sent yet

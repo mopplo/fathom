@@ -149,6 +149,43 @@ def test_reconcile_halts_and_alerts_once_on_mismatch(monkeypatch):
     assert len(alerts) == 1
 
 
+def test_one_fetch_timeout_does_not_halt(monkeypatch):
+    data, fake, alerts = _setup(monkeypatch)
+    monkeypatch.setattr("fathom.exec.reconcile.time.sleep", lambda _s: None)
+
+    class Flaky(_Adapter):
+        def __init__(self, data):
+            super().__init__(data)
+            self.calls = 0
+
+        def fetch_balances(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("timeout")
+            return self.data["balances"]
+
+    adapter = Flaky(data)
+    result = reconcile_live_crypto(_Conn(data), strategy="crypto_tsmom_daily", adapter=adapter)
+    assert result.ok
+    assert adapter.calls == 2
+    assert not fake.controls["crypto_tsmom_daily"].get("halted")
+    assert alerts == []
+
+
+def test_repeated_fetch_failure_pauses_without_halting(monkeypatch):
+    data, fake, alerts = _setup(monkeypatch)
+    monkeypatch.setattr("fathom.exec.reconcile.time.sleep", lambda _s: None)
+
+    class Down(_Adapter):
+        def fetch_balances(self):
+            raise TimeoutError("timeout")
+
+    result = reconcile_live_crypto(_Conn(data), strategy="crypto_tsmom_daily", adapter=Down(data))
+    assert not result.ok
+    assert result.reason == "fetch_failed"
+    assert not fake.controls["crypto_tsmom_daily"].get("halted")
+
+
 def test_reconcile_halts_on_unresolved_order(monkeypatch):
     data, fake, alerts = _setup(monkeypatch)
     monkeypatch.setattr("fathom.exec.reconcile.resolve_unknown_orders", lambda *a, **k: [1])
@@ -177,11 +214,13 @@ def test_cumulative_loss_includes_unrealized_and_ignores_paper(monkeypatch):
             avg_price=100.0,
             realized_pnl_usd=-5.0 if mode == "live" else -1000.0,
         )
+    fake.controls["crypto_tsmom_daily"]["bankroll_usd"] = 200.0
+    # -$35 is 17.5% of $200: inside the old 15% stop, outside the 20% stop.
     assert not check_cumulative_loss(
-        conn, settings, fake, "crypto_tsmom_daily", prices={"BTCUSDT": 91.0}
+        conn, settings, fake, "crypto_tsmom_daily", prices={"BTCUSDT": 70.0}
     )
     assert check_cumulative_loss(
-        conn, settings, fake, "crypto_tsmom_daily", prices={"BTCUSDT": 90.0}
+        conn, settings, fake, "crypto_tsmom_daily", prices={"BTCUSDT": 65.0}
     )
     assert fake.controls["crypto_tsmom_daily"]["halt_reason"] == "cumulative_loss_limit"
     assert len(alerts) == 1

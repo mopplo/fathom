@@ -36,7 +36,7 @@ class FakeResearch:
             ),
             triaged_in=True,
             model="fake",
-            prompt_version="v0.2.0-blind" if variant == "blind" else "v0.2.0",
+            prompt_version="v0.3.0-blind" if variant == "blind" else "v0.3.0",
             tokens_in=1,
             tokens_out=1,
             cost_usd=0.01,
@@ -152,5 +152,5 @@ def test_scan_blind_forecasts_are_research_only(test_settings, monkeypatch):
     with connect(settings) as conn:
         forecasts = conn.execute("SELECT prompt_version FROM forecasts").fetchall()
         decisions = conn.execute("SELECT COUNT(*)::int AS n FROM decisions").fetchone()["n"]
-        assert any(f["prompt_version"] == "v0.2.0-blind" for f in forecasts)
+        assert any(f["prompt_version"] == "v0.3.0-blind" for f in forecasts)
         assert decisions == 0

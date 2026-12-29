@@ -25,11 +25,13 @@ class _Result:
 
 class _Conn:
     def __init__(self):
-        path = Path(__file__).parents[1] / "docs" / "trend-validation-2026-12-28.json"
+        path = Path(__file__).parents[1] / "docs" / "trend-validation-2026-12-29-v4.json"
         saved = json.loads(path.read_text())[-1]
+        from fathom.strategy.registry import version_for
+
         self.bt = {
             "id": 7,
-            "strategy_version": saved["strategy_version"],
+            "strategy_version": version_for("crypto_tsmom_daily"),
             "started_at": datetime.fromisoformat(saved["started_at"]),
             "finished_at": datetime.fromisoformat(saved["finished_at"]),
             "params": saved["params"],
@@ -149,8 +151,37 @@ def test_paper_days_and_full_closes_are_required():
     assert _gate(conn).reason == "insufficient_paper_days"
 
     conn = _Conn()
-    conn.fills[-1]["qty"] = 0.05  # partial exit
+    conn.fills[-1]["qty"] = 0.02  # partial exit that is still sellable
     assert _gate(conn).reason == "insufficient_paper_closes"
+
+
+def test_unsellable_remainder_counts_as_a_full_close():
+    from fathom.exec.live_gate import paper_metrics
+
+    fills = []
+    for _ in range(5):
+        fills.append(
+            {
+                "symbol_or_market": "BTCUSDT",
+                "side": "buy",
+                "qty": 0.002,
+                "price": 50_000.0,
+                "open": 50_000.0,
+                "created_at": NOW,
+            }
+        )
+        fills.append(
+            {
+                "symbol_or_market": "BTCUSDT",
+                "side": "sell",
+                "qty": 0.00199,
+                "price": 50_000.0,
+                "open": 50_000.0,
+                "created_at": NOW,
+            }
+        )
+    metrics = paper_metrics(fills, slippage_bps=5, now=NOW)
+    assert metrics["closed"] == 5
 
 
 def test_execution_deviation_blocks_entries_but_allows_exits():

@@ -27,7 +27,7 @@ fathom-exec --live --strategies crypto_tsmom_daily --loop
 
 | 策略 | 用途 |
 |------|------|
-| `crypto_tsmom_daily` | 主要策略。20、30、60 天日线趋势信号等权，每天 UTC 00:01 后运行一次，运行记录保存在 `exec_daily_runs`。模拟单上限 $50，实盘单上限 $10。 |
+| `crypto_tsmom_daily` | 主要策略。20、30、60 天日线趋势信号等权，每天 UTC 00:01 后运行一次，运行记录保存在 `exec_daily_runs`。本金 $200，单笔上限 $100，每日亏损上限 $20。 |
 | `cex_ma` | 旧移动平均策略，只平仓。 |
 | `pred_edge` | Polymarket 模拟研究，使用固定免费模型和 v0.3.0 提示词，不支持实盘。 |
 
@@ -56,13 +56,13 @@ EXEC_ARGS=--live --strategies crypto_tsmom_daily --loop
 
 ```sql
 UPDATE exec_controls
-SET mode = 'live', max_order_usd = 10, daily_loss_limit_usd = 5
+SET mode = 'live', max_order_usd = 100, daily_loss_limit_usd = 20
 WHERE strategy = 'crypto_tsmom_daily';
 ```
 
 开 live 前运行 `python -m fathom.exec.live_gate`，确认 `ready` 为 `true`。门槛包括：全期回测验证通过、当前模拟评估满 30 天、至少 5 次完整平仓、成交偏差中位数不超过 0.2%。看板读取同一份 `exec_live_gates` 结果。
 
-实盘使用价格偏差最多 0.5% 的 IOC 限价单。订单状态未知时，系统按 `client_order_id` 查询，确认前该策略不会继续下单。首次实盘对账会记录 Binance 账户余额作为基准，建议使用专用账户。余额、持仓或成交不一致，以及累计亏损达到 15% 时，策略会停机并发送 Telegram 通知。
+实盘使用价格偏差最多 0.5% 的 IOC 限价单。订单状态未知时，系统按 `client_order_id` 查询，确认前该策略不会继续下单。首次实盘对账会记录 Binance 账户余额作为基准，建议使用专用账户。余额、持仓或成交不一致，以及累计亏损达到 20% 时，策略会停机并发送 Telegram 通知。对账的只读请求失败时本轮暂停交易，连续失败 15 分钟才通知，恢复后自动继续。
 
 急停照旧：Telegram `/kill`，或看板 `POST /api/controls`（下一 tick 生效）。
 

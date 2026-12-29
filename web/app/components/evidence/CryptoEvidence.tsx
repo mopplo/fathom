@@ -93,7 +93,7 @@ export function CryptoEvidence({
                   <th class="num">return</th>
                   <th class="num">buy &amp; hold</th>
                   <th class="num">sharpe</th>
-                  <th class="num">max dd</th>
+                  <th class="num" title="Measured from the equity peak, not from starting capital">max dd</th>
                   <th class="num">run</th>
                 </tr>
               </thead>
@@ -137,7 +137,9 @@ export function CryptoEvidence({
                       </td>
                       <td class="num muted">{ret(bench, initial)}</td>
                       <td class="num">{sharpe == null ? "—" : sharpe.toFixed(2)}</td>
-                      <td class="num">{dd == null ? "—" : `${(dd * 100).toFixed(1)}%`}</td>
+                      <td class="num" title="Measured from the equity peak, not from starting capital">
+                        {dd == null ? "—" : `${(dd * 100).toFixed(1)}%`}
+                      </td>
                       <td class="num muted">{run.created_at.slice(0, 10)}</td>
                     </tr>
                   );

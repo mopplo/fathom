@@ -29,6 +29,7 @@ import {
   shadowReturns,
   computePredCalibration,
   groupCalibrationByVersion,
+  buildTrendStatus,
   enrichOpenPositions,
   hoursToEnd,
   laneForVenue,
@@ -506,11 +507,29 @@ app.get("/api/overview", async (c) => {
     "id,order_id,price,qty,fee_usd,mode,strategy,side,symbol_or_market,created_at,exec_orders(strategy,side,symbol_or_market)",
   );
   const epochPromise = Promise.resolve(db.from("exec_paper_epochs").select("*"));
+  const dailyRunPromise = Promise.resolve(
+    db
+      .from("exec_daily_runs")
+      .select("strategy,mode,day,status,finished_at,detail")
+      .eq("strategy", "crypto_tsmom_daily")
+      .eq("mode", "paper")
+      .order("day", { ascending: false })
+      .limit(1),
+  );
+  const btcKlinePromise = Promise.resolve(
+    db
+      .from("kline_history")
+      .select("open_time,close")
+      .eq("instrument", "BTCUSDT")
+      .eq("interval", "1h")
+      .order("open_time", { ascending: false })
+      .limit(800),
+  );
   const gatePromise = Promise.resolve(
     db.from("exec_live_gates").select("strategy,result,updated_at"),
   );
   // Avoid unhandled rejections if an earlier query fails; each promise is awaited below.
-  for (const pending of [buyFillsPromise, epochPromise, gatePromise]) {
+  for (const pending of [buyFillsPromise, epochPromise, gatePromise, dailyRunPromise, btcKlinePromise]) {
     pending.catch(() => undefined);
   }
 
@@ -966,10 +985,12 @@ app.get("/api/overview", async (c) => {
     orders: positionOrders.flat(),
   });
 
-  const [buyFills, epochResult, gateResult] = await Promise.all([
+  const [buyFills, epochResult, gateResult, dailyRuns, btcKlines] = await Promise.all([
     buyFillsPromise,
     epochPromise,
     gatePromise,
+    dailyRunPromise,
+    btcKlinePromise,
   ]);
   const cryptoEvaluations = new Map<string, PaperEvaluation>();
   const gates = new Map<string, Record<string, any>>(
@@ -1144,6 +1165,29 @@ app.get("/api/overview", async (c) => {
     open_positions: openPositions,
     promotion,
     recent_orders: recentOrders,
+    trend: (() => {
+      const epoch = epochs.get("crypto_tsmom_daily");
+      const ctrl = (controls ?? []).find((row) => String(row.strategy) === "crypto_tsmom_daily");
+      const summary = summaryByStrategy.crypto_tsmom_daily;
+      const snaps = (snapshots ?? []).filter((row) => String(row.strategy) === "crypto_tsmom_daily");
+      return buildTrendStatus({
+        epochStartedAt: epoch?.started_at ? String(epoch.started_at) : null,
+        nowMs: Date.now(),
+        bankroll: Number(ctrl?.bankroll_usd ?? summary?.bankroll_usd ?? 200),
+        equity: Number(summary?.equity_usd ?? ctrl?.bankroll_usd ?? 200),
+        todayPnl: Number(summary?.today_pnl_usd ?? 0),
+        dailyLossLimit: Number(ctrl?.daily_loss_limit_usd ?? 20),
+        haltDrawdown: 0.2,
+        snapshots: snaps,
+        btcCloses: [...(btcKlines.data ?? [])]
+          .reverse()
+          .map((row: Record<string, unknown>) => ({
+            t: String(row.open_time ?? ""),
+            close: Number(row.close ?? 0),
+          })),
+        dailyRun: (dailyRuns.data ?? [])[0] ?? null,
+      });
+    })(),
   });
 });
 

@@ -12,12 +12,13 @@ function fmtAge(hours: number | null): string {
 
 export function PositionsTable({ overview }: { overview: OverviewResponse | null }) {
   const positions = overview?.open_positions ?? [];
+  const openCount = positions.filter((p) => !p.dust).length;
   const liveCrypto = cryptoQuotes.value;
 
   return (
     <section class="ov-card">
       <div class="section-h-bar">
-        <span>OPEN POSITIONS ({positions.length})</span>
+        <span>OPEN POSITIONS ({openCount})</span>
         <span class="muted">live mark · click to open the market</span>
       </div>
       {!overview ? (
@@ -61,7 +62,9 @@ export function PositionsTable({ overview }: { overview: OverviewResponse | null
                     </div>
                     <MarkTime position={p} />
                   </td>
-                  <td>{p.side.toUpperCase()}</td>
+                  <td>
+                    {p.dust ? <span class="dust-tag">零头</span> : p.side.toUpperCase()}
+                  </td>
                   <td class="num">{fmtNum(p.avg_price, digits)}</td>
                   <td class="num">{fmtNum(mark, digits)}</td>
                   <td class={`num ${unreal >= 0 ? "ok" : "bad"}`}>{fmtSigned(unreal, 2)}</td>

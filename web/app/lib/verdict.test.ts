@@ -185,6 +185,14 @@ describe("orderReason", () => {
     assert.equal(orderReason({ side: "sell" }), "Trend signal: exit to cash");
   });
 
+  it("paper epoch resets are not labeled as trend signals", () => {
+    assert.equal(
+      orderReason({ side: "sell", data_flag: "legacy_reset", signal_json: { paper_reset: true } }),
+      "Paper epoch reset",
+    );
+    assert.equal(orderReason({ side: "sell", signal_json: { paper_reset: true } }), "Paper epoch reset");
+  });
+
   it("PRED orders without a stored forecast never read as trend signals", () => {
     assert.equal(
       orderReason({ side: "buy", strategy: "pred_edge_paper", lane: "PRED" }),

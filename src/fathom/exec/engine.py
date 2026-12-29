@@ -83,8 +83,8 @@ class ExecutionEngine:
                     if lane == "CRYPTO"
                     else self.settings.pred_edge_max_notional_usd
                 ),
-                bankroll_usd=(100.0 if lane == "CRYPTO" else self.settings.bankroll_usd),
-                daily_loss_limit_usd=5.0 if lane == "CRYPTO" else 25.0,
+                bankroll_usd=(200.0 if lane == "CRYPTO" else self.settings.bankroll_usd),
+                daily_loss_limit_usd=20.0 if lane == "CRYPTO" else 25.0,
                 symbol_whitelist=(
                     ",".join(self.settings.paper_symbol_list) if lane == "CRYPTO" else ""
                 ),
@@ -175,10 +175,20 @@ class ExecutionEngine:
 
             pos = self.store.get_exec_position(self.conn, strategy, symbol, mode)
             actual = float(pos["qty"]) if pos else 0.0
+            rules = None
+            if lane == "CRYPTO":
+                from fathom.exec.market_rules import MarketRulesError, rules_for
+
+                try:
+                    rules = rules_for(symbol)
+                except MarketRulesError:
+                    rules = None
             components = blend_components(
                 {k: float(v) for k, v in (meta.get("trend_before") or {}).items()},
                 {k: float(v) for k, v in meta["trend_target"].items()},
                 actual,
+                rules=rules,
+                price=price,
             )
             if hasattr(self.store, "set_trend_components"):
                 self.store.set_trend_components(self.conn, strategy, symbol, mode, components)

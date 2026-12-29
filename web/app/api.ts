@@ -179,6 +179,19 @@ export type OpenPositionRow = {
   age_hours: number | null;
   mark_at?: string | null;
   mark_stale?: boolean;
+  dust?: boolean;
+};
+
+export type TrendStatus = {
+  epoch_started_at: string | null;
+  equity: { t: string; equity: number }[];
+  drawdown: { t: string; equity: number }[];
+  btc_hold: { t: string; equity: number }[];
+  last_result: string;
+  no_trade_reason: string;
+  next_run_at: string | null;
+  halt_room: number;
+  daily_loss_room: number;
 };
 
 export type PromotionRow = {
@@ -325,6 +338,7 @@ export type OverviewResponse = {
   open_positions?: OpenPositionRow[];
   promotion?: PromotionRow[];
   recent_orders: Array<Record<string, unknown>>;
+  trend?: TrendStatus | null;
 };
 
 export type ChainCell = {

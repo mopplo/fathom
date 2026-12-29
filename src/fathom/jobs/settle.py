@@ -32,9 +32,13 @@ def run(*, adapter: Any | None = None, settings: Settings | None = None) -> int:
             conn.commit()
             try:
                 rows = repos.list_unsettled_forecasts(conn)
+                resolutions: dict[str, Any] = {}
                 for row in rows:
+                    market_id = str(row["market_id"])
                     try:
-                        res = adapter.resolution(row["market_id"])
+                        if market_id not in resolutions:
+                            resolutions[market_id] = adapter.resolution(market_id)
+                        res = resolutions[market_id]
                     except Exception:
                         detail["lookup_errors"] += 1
                         logger.exception("resolution lookup failed for %s", row["market_id"])
