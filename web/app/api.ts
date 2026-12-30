@@ -443,6 +443,10 @@ export const api = {
     });
     return getJson<OrdersResponse>(`/api/orders?${params}`);
   },
+  forecastDetail: (id: number) =>
+    getJson<{ id: number; rationale: string; counterargument: string; error?: string }>(
+      `/api/forecasts/${id}`,
+    ),
   orderDetail: (id: string) =>
     getJson<{ id: number; quote_snapshot: unknown; error?: string }>(
       `/api/orders/${encodeURIComponent(id)}`,

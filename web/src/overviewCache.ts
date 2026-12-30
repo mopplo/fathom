@@ -1,8 +1,25 @@
-export const OVERVIEW_CACHE_MS = 15_000;
+/** How long a dashboard read may be reused before Supabase is queried again. */
+export const OVERVIEW_CACHE_MS = 300_000;
+
+/** Dashboard reads that only display data. Anything else always queries fresh. */
+const CACHED_PATHS = new Set([
+  "/api/overview",
+  "/api/status",
+  "/api/exec",
+  "/api/board",
+  "/api/crypto",
+  "/api/chain",
+  "/api/evidence",
+  "/api/strategies",
+]);
 
 type Entry = { body: string; at: number };
 
 const memory = new Map<string, Entry>();
+
+export function isCachedRead(requestUrl: string): boolean {
+  return CACHED_PATHS.has(new URL(requestUrl).pathname);
+}
 
 function edgeCache(): Cache | null {
   try {
@@ -14,7 +31,9 @@ function edgeCache(): Cache | null {
 }
 
 export function overviewCacheKey(requestUrl: string): string {
-  return new URL("/api/overview?__cache=v1", requestUrl).toString();
+  const url = new URL(requestUrl);
+  const query = url.pathname === "/api/overview" ? "?__cache=v1" : url.search || "?__cache=v1";
+  return new URL(`${url.pathname}${query}`, url.origin).toString();
 }
 
 export async function readOverviewCache(
@@ -52,7 +71,7 @@ export async function writeOverviewCache(
       new Response(body, {
         headers: {
           "Content-Type": "application/json",
-          "Cache-Control": "public, max-age=15",
+          "Cache-Control": `public, max-age=${OVERVIEW_CACHE_MS / 1000}`,
           "X-Fathom-Cached-At": String(now),
         },
       }),
@@ -62,10 +81,13 @@ export async function writeOverviewCache(
   }
 }
 
-export async function clearOverviewCache(key: string): Promise<void> {
-  memory.delete(key);
+export async function clearOverviewCache(requestUrl: string): Promise<void> {
+  const origin = new URL(requestUrl).origin;
+  const keys = [...CACHED_PATHS].map((path) => overviewCacheKey(new URL(path, origin).toString()));
+  for (const key of keys) memory.delete(key);
   try {
-    await edgeCache()?.delete(key);
+    const cache = edgeCache();
+    if (cache) await Promise.all(keys.map((key) => cache.delete(key)));
   } catch {
     // Entries expire after the short cache lifetime.
   }

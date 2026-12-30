@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import {
   clearOverviewCache,
+  isCachedRead,
   overviewCacheKey,
   overviewResponse,
   readOverviewCache,
@@ -48,8 +49,8 @@ import {
 
 const app = new Hono<{ Bindings: Env }>();
 
-app.use("/api/overview", async (c, next) => {
-  if (c.req.method !== "GET") return next();
+app.use("/api/*", async (c, next) => {
+  if (c.req.method !== "GET" || !isCachedRead(c.req.url)) return next();
   const key = overviewCacheKey(c.req.url);
   const cached = await readOverviewCache(key);
   if (cached) return overviewResponse(cached, true);
@@ -70,7 +71,7 @@ app.use("/api/overview", async (c, next) => {
 app.use("*", async (c, next) => {
   await next();
   if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.res.status < 400) {
-    await clearOverviewCache(overviewCacheKey(c.req.url));
+    await clearOverviewCache(c.req.url);
   }
 });
 
@@ -153,7 +154,7 @@ app.get("/api/board", async (c) => {
         db
           .from("forecasts")
           .select(
-            "id,candidate_id,venue,market_id,p,m,rationale,counterargument,confidence,prompt_version,model,created_at",
+            "id,candidate_id,venue,market_id,p,m,confidence,prompt_version,model,created_at",
           )
           .eq("venue", "polymarket")
           .in("market_id", ids)
@@ -166,7 +167,11 @@ app.get("/api/board", async (c) => {
           .in("market_id", ids)
           .order("updated_at", { ascending: false })
           .limit(1000),
-        db.from("markets").select("venue,market_id,end_time,raw,category").eq("venue", "polymarket").in("market_id", ids),
+        db
+          .from("markets")
+          .select("venue,market_id,end_time,category,clobTokenIds:raw->clobTokenIds")
+          .eq("venue", "polymarket")
+          .in("market_id", ids),
       ])
     : [null, null, null];
   const forecasts = forecastRes?.data ?? [];
@@ -204,7 +209,7 @@ app.get("/api/board", async (c) => {
     const market = marketById.get(key);
     const forecast = forecastByMarket.get(key);
     const decision = forecast ? decisionByForecast.get(forecast.id) : undefined;
-    const tokenIds = parseClobTokenIds(market?.raw);
+    const tokenIds = parseClobTokenIds({ clobTokenIds: market?.clobTokenIds });
     const end = market?.end_time as string | undefined;
     const ttl = row.hours_to_end ?? hoursToEnd(end);
     const p = forecast?.p ?? null;
@@ -230,8 +235,8 @@ app.get("/api/board", async (c) => {
             p: forecast.p,
             m: forecast.m,
             edge: liveEdge(forecast.p, forecast.m),
-            rationale: forecast.rationale,
-            counterargument: forecast.counterargument,
+            rationale: "",
+            counterargument: "",
             confidence: forecast.confidence,
             prompt_version: forecast.prompt_version ?? null,
             model: forecast.model ?? null,
@@ -374,7 +379,11 @@ async function recentSnapshots(
   limit: number,
   strategy?: string,
 ): Promise<{ data: Record<string, unknown>[]; error: string | null }> {
-  let query = db.from("equity_snapshots").select("*").order("ts", { ascending: false }).limit(limit);
+  let query = db
+    .from("equity_snapshots")
+    .select("strategy,ts,cash,mtm_value,realized,unrealized")
+    .order("ts", { ascending: false })
+    .limit(limit);
   if (strategy) query = query.eq("strategy", strategy);
   const { data, error } = await query;
   return { data: [...(data ?? [])].reverse(), error: error?.message ?? null };
@@ -579,7 +588,15 @@ app.get("/api/overview", async (c) => {
       "outcomes",
       "id,forecast_id,market_id,outcome,brier_ai,brier_market,created_at,forecasts(id,p,m,created_at,prompt_version,model,fee_rate,market_snapshots(spread),candidates(spread))",
     ),
-    db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(40),
+    db
+      .from("exec_orders")
+      .select(
+        "id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,created_at,data_flag," +
+          "signal_p:signal_json->p,signal_m:signal_json->m,signal_question:signal_json->>question," +
+          "signal_reset:signal_json->paper_reset",
+      )
+      .order("created_at", { ascending: false })
+      .limit(40),
     db.from("exec_controls").select("*").order("strategy"),
     db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
     recentSnapshots(db, 1500),
@@ -1105,7 +1122,13 @@ app.get("/api/overview", async (c) => {
   const recentOrders = collapseRecentOrders(
     (recentOrdersRaw ?? []).map((o: Record<string, any>) => {
       const f = fillsByOrder.get(Number(o.id));
-      return { ...o, fill_price: f && f.qty > 0 ? f.cost / f.qty : null };
+      const { signal_p, signal_m, signal_question, signal_reset, ...rest } = o;
+      const signal_json: Record<string, unknown> = {};
+      if (signal_p != null) signal_json.p = signal_p;
+      if (signal_m != null) signal_json.m = signal_m;
+      if (signal_question) signal_json.question = signal_question;
+      if (signal_reset === true) signal_json.paper_reset = true;
+      return { ...rest, signal_json, fill_price: f && f.qty > 0 ? f.cost / f.qty : null };
     }),
     marketQuestions,
   ).slice(0, 12);
@@ -1197,12 +1220,15 @@ app.get("/api/chain", async (c) => {
   const [{ data: pairs, error: pErr }, { data: signals, error: sErr }] = await Promise.all([
     db
       .from("chain_pairs")
-      .select("*")
+      .select(
+        "chain_id,pair_address,base_symbol,quote_symbol,dex_id,url,price_usd,liquidity_usd,fdv," +
+          "volume_h1,volume_h24,price_change_m5,price_change_h1,price_change_h24,txns_h1_buys,txns_h1_sells",
+      )
       .order("volume_h24", { ascending: false, nullsFirst: false })
       .limit(50),
     db
       .from("chain_signals")
-      .select("*")
+      .select("id,chain_id,pair_address,kind,score,reason,created_at")
       .gte("created_at", since)
       .order("created_at", { ascending: false })
       .limit(100),
@@ -1235,7 +1261,11 @@ app.get("/api/exec", async (c) => {
     await Promise.all([
       db.from("exec_controls").select("*").order("strategy"),
       db.from("exec_positions").select("*").order("updated_at", { ascending: false }),
-      db.from("exec_orders").select("*").order("created_at", { ascending: false }).limit(50),
+      db
+        .from("exec_orders")
+        .select("id,strategy,lane,symbol_or_market,side,qty,limit_price,status,reject_reason,mode,created_at")
+        .order("created_at", { ascending: false })
+        .limit(50),
       recentSnapshots(db, 1500),
     ]);
 
@@ -1426,6 +1456,24 @@ app.get("/api/orders", async (c) => {
     limit,
     offset,
     has_more: offset + orders.length < total,
+  });
+});
+
+app.get("/api/forecasts/:id", async (c) => {
+  const id = Number(c.req.param("id"));
+  if (!Number.isInteger(id) || id <= 0) return c.json({ error: "Invalid forecast id" }, 400);
+  const db = supabase(c.env);
+  const { data, error } = await db
+    .from("forecasts")
+    .select("id,rationale,counterargument")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) return c.json({ error: error.message }, 500);
+  if (!data) return c.json({ error: "Forecast not found" }, 404);
+  return c.json({
+    id: data.id,
+    rationale: data.rationale ?? "",
+    counterargument: data.counterargument ?? "",
   });
 });
 

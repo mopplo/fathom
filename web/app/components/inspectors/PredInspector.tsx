@@ -19,6 +19,7 @@ export function PredInspector({
   });
   const [hist, setHist] = useState<number[]>([]);
   const [err, setErr] = useState<string | null>(null);
+  const [why, setWhy] = useState<{ rationale: string; counterargument: string } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -43,6 +44,24 @@ export function PredInspector({
       alive = false;
     };
   }, [item?.yes_token_id]);
+
+  useEffect(() => {
+    let alive = true;
+    const id = item?.forecast?.id;
+    setWhy(null);
+    if (id == null) return;
+    api
+      .forecastDetail(id)
+      .then((res) => {
+        if (alive) setWhy({ rationale: res.rationale, counterargument: res.counterargument });
+      })
+      .catch(() => {
+        if (alive) setWhy({ rationale: "", counterargument: "" });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [item?.forecast?.id]);
 
   if (!item) return <div class="placeholder">Select a market</div>;
 
@@ -98,9 +117,9 @@ export function PredInspector({
       {item.forecast ? (
         <>
           <div class="section-h">why the AI thinks so</div>
-          <p class="prose">{item.forecast.rationale || "—"}</p>
+          <p class="prose">{why == null ? "Loading…" : why.rationale || "—"}</p>
           <div class="section-h">strongest case against</div>
-          <p class="prose muted">{item.forecast.counterargument || "—"}</p>
+          <p class="prose muted">{why == null ? "Loading…" : why.counterargument || "—"}</p>
         </>
       ) : null}
       <div class="exec-actions" style={{ marginTop: "0.75rem" }}>

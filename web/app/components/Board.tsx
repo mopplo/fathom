@@ -34,6 +34,8 @@ import { MarketsPage } from "./pages/MarketsPage";
 import { TodayPage } from "./pages/TodayPage";
 
 const TAB_KEYS: Record<string, Tab> = { "1": "TODAY", "2": "MARKETS", "3": "EVIDENCE", "4": "LEDGER" };
+/** Matches the server cache, so a visible tab does not query Supabase more often than that. */
+const POLL_MS = 300_000;
 
 export function Board() {
   const [, setTick] = useState(0);
@@ -52,6 +54,12 @@ export function Board() {
     if (e) execState.value = e;
     loadError.value = s.error;
 
+    // Market lists are only shown on those tabs; the Today page does not need them.
+    if (tab.value === "MARKETS" || tab.value === "EVIDENCE") await refreshMarkets();
+    refreshedAt.current = Date.now();
+  }
+
+  async function refreshMarkets() {
     const [b, c, ch] = await Promise.all([
       api.board(),
       api.crypto(),
@@ -66,35 +74,46 @@ export function Board() {
     }
     const ids = b.items.map((i) => i.yes_token_id).filter(Boolean) as string[];
     polyRef.current?.setAssets(ids);
-    refreshedAt.current = Date.now();
   }
 
   useEffect(() => {
     let alive = true;
     const load = async () => {
       try {
-        if (!alive) return;
+        if (!alive || document.hidden) return;
         await refresh();
       } catch (e) {
         if (alive) loadError.value = e instanceof Error ? e.message : String(e);
       }
     };
+    const onVisible = () => {
+      if (!document.hidden) void load();
+    };
     void load();
-    const poll = window.setInterval(load, 60_000);
+    const poll = window.setInterval(load, POLL_MS);
     const flash = window.setInterval(() => setTick((n) => n + 1), 250);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       alive = false;
       window.clearInterval(poll);
       window.clearInterval(flash);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
+
+  const currentTab = tab.value;
+  useEffect(() => {
+    if (currentTab !== "MARKETS" && currentTab !== "EVIDENCE") return;
+    if (boardItems.value.length > 0 && chain.value) return;
+    void refreshMarkets().catch((e) => {
+      loadError.value = e instanceof Error ? e.message : String(e);
+    });
+  }, [currentTab]);
 
   useEffect(() => {
     const poly = connectPolymarket();
     const bin = connectBinance();
     polyRef.current = poly;
-    const ids = boardItems.value.map((i) => i.yes_token_id).filter(Boolean) as string[];
-    poly.setAssets(ids);
     return () => {
       poly.stop();
       bin.stop();
